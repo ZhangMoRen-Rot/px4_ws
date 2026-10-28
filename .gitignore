@@ -1,0 +1,16 @@
+# colcon 构建产物
+build/
+install/
+log/
+
+# ROS bag 与 PX4 日志
+bags/
+*.ulg
+
+# Python
+__pycache__/
+*.pyc
+
+# 编辑器
+.vscode/settings.json
+*.swp
