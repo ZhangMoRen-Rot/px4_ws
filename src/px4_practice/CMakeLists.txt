@@ -44,4 +44,6 @@ add_executable(jitter_probe src/jitter_probe.cpp)
 ament_target_dependencies(jitter_probe rclcpp)
 install(TARGETS jitter_probe DESTINATION lib/${PROJECT_NAME})
 
+install(DIRECTORY launch DESTINATION share/${PROJECT_NAME})
+
 ament_package()
