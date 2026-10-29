@@ -95,23 +95,26 @@ class OffboardTakeoff : public rclcpp::Node
     {
         if (!has_odom_ || !has_status_)
             return;
-        OffboardControlMode mode; //先发送心跳
-        mode.timestamp = now().nanoseconds() / 1000;
-        mode.position = true;
-        offboard_pub_->publish(mode);
+        if(state_ != DONE)
+        {
+            OffboardControlMode mode; //先发送心跳
+            mode.timestamp = now().nanoseconds() / 1000;
+            mode.position = true;
+            offboard_pub_->publish(mode);
 
-        const bool flying = (state_ == TAKEOFF || state_ == HOLD);
-        TrajectorySetpoint sp; //再设置飞行点位
-        sp.timestamp = now().nanoseconds() / 1000;
-        sp.position[0] = start_x_;
-        sp.position[1] = start_y_;
-        sp.position[2] =
-            flying ? (ground_z_ - 2.0f) : (state_ == LAND ? ground_z_ : odom_.position[2]);
-        sp.velocity = {NAN, NAN, NAN};
-        sp.acceleration = {NAN, NAN, NAN};
-        sp.jerk = {NAN, NAN, NAN};
-        sp.yaw = NAN;
-        setpoint_pub_->publish(sp);
+            const bool flying = (state_ == TAKEOFF || state_ == HOLD);
+            TrajectorySetpoint sp; //再设置飞行点位
+            sp.timestamp = now().nanoseconds() / 1000;
+            sp.position[0] = start_x_;
+            sp.position[1] = start_y_;
+            sp.position[2] =
+                flying ? (ground_z_ - 2.0f) : (state_ == LAND ? ground_z_ : odom_.position[2]);
+            sp.velocity = {NAN, NAN, NAN};
+            sp.acceleration = {NAN, NAN, NAN};
+            sp.jerk = {NAN, NAN, NAN};
+            sp.yaw = NAN;
+            setpoint_pub_->publish(sp);
+        }
 
         switch (state_)
         {
@@ -173,15 +176,15 @@ class OffboardTakeoff : public rclcpp::Node
                 enter(LAND, "悬停结束，降落");
             break;
         case LAND:
-            if (odom_.position[2] >= ground_z_ - 0.12f)
+            if(elapsed() < 0.1)
             {
-                if (now() - last_time_ > 500ms)
-                {
-                    send_arm(false);
-                    last_time_ = now();
-                };
-                enter(DONE, "have loaded");
+                VehicleCommand cmd{};
+                cmd.command = VehicleCommand::VEHICLE_CMD_NAV_LAND;
+                publish_command(cmd);
+                RCLCPP_INFO(get_logger(), "已经移交给PX4 LAND模式");
             }
+            if(status_.arming_state == VehicleStatus::ARMING_STATE_STANDBY)
+                enter(DONE, "已经落地并自动上锁");
             else if (elapsed() > 25.0)
                 enter(DONE, "load overtime");
             break;
