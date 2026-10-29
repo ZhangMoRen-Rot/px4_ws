@@ -45,7 +45,7 @@ tmux new-window -t "$SESSION" -n tf \
     "source /opt/ros/foxy/setup.bash; source $WS/install/setup.bash; \
      ros2 run tf2_ros static_transform_publisher 0 0 0.1 0 0 0 base_link rplidar_link & \
      ros2 run tf2_ros static_transform_publisher -0.159 -0.044 0.045 0 0 0 base_link camera_link & \
-     ros2 run tf2_ros static_transform_publisher 1.01 0.98 0.83 0 0 0 world local_origin & \
+     ros2 run tf2_ros static_transform_publisher 1.01 0.98 0.04 0 0 0 world local_origin & \
      ros2 run px4_practice tf_broadcaster --ros-args -p use_sim_time:=true"
 
 # 空闲窗口：source 好环境，直接能敲命令
