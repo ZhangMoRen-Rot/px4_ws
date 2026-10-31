@@ -35,6 +35,9 @@ if tmux has-session -t "$SESSION" 2>/dev/null; then
 fi
 
 # ---- 3. 建会话（detached，不抢当前终端）----
+# 自定义世界：地面上平放一块 ArUco 降落板（model://aruco_pad）
+export PX4_SITL_WORLD="$WS/worlds/landing.world"
+
 tmux new-session -d -s "$SESSION" -n gazebo \
     "cd $PX4_DIR && make px4_sitl gazebo-classic_iris_rplidar"
 
@@ -42,10 +45,10 @@ tmux new-window -t "$SESSION" -n agent \
     "$AGENT udp4 -p 8888"
 
 # TF 窗口：4 个节点各自独立（3 静态 + 1 动态），tf_broadcaster 崩了自动重启
-tmux new-window -t "$SESSION" -n tf \
-    "source /opt/ros/foxy/setup.bash; source $WS/install/setup.bash; \
-     ros2 launch px4_practice tf_bringup.launch.py"
-
+#tmux new-window -t "$SESSION" -n tf \
+#    "source /opt/ros/foxy/setup.bash; source $WS/install/setup.bash; \
+#     ros2 launch px4_practice tf_bringup.launch.py"
+#
 # 空闲窗口：source 好环境，直接能敲命令
 tmux new-window -t "$SESSION" -n shell \
     "source /opt/ros/foxy/setup.bash; source $WS/install/setup.bash; bash"
