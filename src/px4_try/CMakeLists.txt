@@ -25,7 +25,14 @@ find_package(geometry_msgs REQUIRED)
 find_package(px4_msgs REQUIRED)
 find_package(OpenCV REQUIRED)
 
-add_executable(mini_circle src/mini_circle.cpp)
+add_executable(mini_circle
+  src/mini_circle.cpp
+  src/mini_circle_node.cpp
+  src/vision_servo.cpp
+  src/mission_state_machine.cpp
+  src/flight_state_machine.cpp
+)
+target_include_directories(mini_circle PRIVATE include)
 ament_target_dependencies(mini_circle rclcpp sensor_msgs geometry_msgs tf2_ros tf2_geometry_msgs px4_msgs)
 install(TARGETS mini_circle DESTINATION lib/${PROJECT_NAME})
 
