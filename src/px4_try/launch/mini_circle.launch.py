@@ -6,6 +6,8 @@ from launch_ros.actions import Node
 from launch.actions import DeclareLaunchArgument
 from launch_ros.parameter_descriptions import ParameterValue
 from launch.substitutions import LaunchConfiguration
+from launch.actions import EmitEvent
+from launch.events import Shutdown
 
 def generate_launch_description():
     rviz_config = os.path.join(
@@ -53,6 +55,7 @@ def generate_launch_description():
             executable = "mini_circle",
             parameters=[{"takeoff_height": ParameterValue(altitude, value_type=float)}],
             output="screen",
+            on_exit = EmitEvent(event=Shutdown(reason="降落完成,退出launch文件")),
         ),
         Node(
             package="rviz2",
