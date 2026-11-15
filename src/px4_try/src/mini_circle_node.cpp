@@ -73,11 +73,11 @@ void MiniCircleNode::tick()
     const double now_sec = now().seconds();
 
     publish_offboard_mode();   // 持续发送心跳
-    marker_get();              // 更新标记偏移与新鲜度
 
     // 视觉状态机只在 MISSION 期间推进
     if (fsm_.state() == px4_try::FlightState::MISSION)
     {
+        marker_get();              // 更新标记偏移与新鲜度
         tz_ = ground_z_ - target_altitude_;   // 任务期间恒定高度
         const double dist = std::hypot(marker_dx_, marker_dy_);
         const auto mo = msm_.tick(marker_detected_, dist, now_sec, mission_cfg_);
@@ -126,6 +126,11 @@ void MiniCircleNode::tick()
     {
         rclcpp::shutdown();
         return;
+    }
+    if(fsm_.state() == px4_try::FlightState::DONE && !landing_reported_)
+    {
+        landing_reported_ = true;
+        report_landing_error();
     }
 
     // 周期指令与提示:通信职责,留在节点层
@@ -191,8 +196,36 @@ void MiniCircleNode::marker_get()
         RCLCPP_WARN_THROTTLE(get_logger(), *get_clock(), 5000, "TF 转换失败:%s", ex.what());
         marker_detected_ = false;
     }
+    geometry_msgs::msg::PoseStamped marker_in_world;
+    try{
+        tf_buffer_->transform(aruco_pose_, marker_in_world, "world", tf2::durationFromSec(0.1));
+        marker_wx_ = marker_in_world.pose.position.x;
+        marker_wy_ = marker_in_world.pose.position.y;
+        has_marker_ = true;
+    }catch (const tf2::TransformException &ex)
+    {
+        RCLCPP_WARN_THROTTLE(get_logger(), *get_clock(), 5000, "TF 查询失败:%s", ex.what());
+    }
 }
-
+void MiniCircleNode::report_landing_error()
+{
+    if(!has_marker_)
+    {
+        RCLCPP_WARN(get_logger(), "落点校验:任务期间未捕获标记,无法计算");
+        return;
+    }
+    geometry_msgs::msg::TransformStamped t;
+    try{
+        t = tf_buffer_->lookupTransform("world", "base_link", tf2::TimePointZero);
+    }catch (const tf2::TransformException &ex)
+    {
+        RCLCPP_WARN(get_logger(), "落点校验:TF 查询失败:%s",ex.what());
+        return;
+    }
+    const double dx = t.transform.translation.x - marker_wx_;
+    const double dy = t.transform.translation.y - marker_wy_;
+    RCLCPP_INFO(get_logger(), "落点误差:%.1f cm (dx=%.3f dy=%.3f)", std::hypot(dx,dy)*100.0, dx, dy);
+}
 void MiniCircleNode::publish_setpoint()
 {
     if (fsm_.state() == px4_try::FlightState::LAND || fsm_.state() == px4_try::FlightState::DONE)

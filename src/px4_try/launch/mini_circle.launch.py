@@ -19,8 +19,15 @@ def generate_launch_description():
         description = "飞行高度"
     )
     altitude = LaunchConfiguration('takeoff_height')
+    arrive_dist_arg = DeclareLaunchArgument(
+        "arrive_dist",
+        default_value = '0.1',
+        description = "到达目标点的距离阈值"
+    )
+    arrive_dist = LaunchConfiguration('arrive_dist')
     return LaunchDescription([
         altitude_arg,
+        arrive_dist_arg,
         Node(
             package="tf2_ros",
             executable = "static_transform_publisher",
@@ -53,7 +60,7 @@ def generate_launch_description():
         Node(
             package="px4_try",
             executable = "mini_circle",
-            parameters=[{"takeoff_height": ParameterValue(altitude, value_type=float)}],
+            parameters=[{"takeoff_height": ParameterValue(altitude, value_type=float), "arrive_dist": ParameterValue(arrive_dist, value_type=float)}],
             output="screen",
             on_exit = EmitEvent(event=Shutdown(reason="降落完成,退出launch文件")),
         ),

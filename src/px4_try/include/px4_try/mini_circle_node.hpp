@@ -31,6 +31,7 @@ private:
     void tick();
 
     void marker_get();          // TF 转换 + 新鲜度判定
+    void report_landing_error();
     px4_try::Pose2D pose2d() const;
 
     void publish_setpoint();
@@ -67,6 +68,8 @@ private:
     double ground_z_ = 0.0, start_x_ = 0.0, start_y_ = 0.0;
     double tx_ = 0.0, ty_ = 0.0, tz_ = 0.0;
     double marker_dx_ = 0.0, marker_dy_ = 0.0;   // base_link 下标记偏移(FRD:y 朝右)
+    double marker_wx_ = 0.0, marker_wy_ = 0.0;
+    bool has_marker_ = false, landing_reported_ = false;
     double target_altitude_ = 3.0;
 
     double last_cmd_sec_ = 0.0;          // 周期指令节流
