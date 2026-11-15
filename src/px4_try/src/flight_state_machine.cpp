@@ -19,7 +19,6 @@ FlightOutput FlightStateMachine::tick(const FlightInput& in)
             if (el > 1.0)
             {
                 enter(FlightState::STREAM, in.now);
-                out.entered = true;
                 out.log = "请求流";
             }
             break;
@@ -27,7 +26,6 @@ FlightOutput FlightStateMachine::tick(const FlightInput& in)
             if (el > 1.0)
             {
                 enter(FlightState::OFFBOARD_REQ, in.now);
-                out.entered = true;
                 out.log = "请求切 offboard";
             }
             break;
@@ -35,13 +33,11 @@ FlightOutput FlightStateMachine::tick(const FlightInput& in)
             if (in.offboard)
             {
                 enter(FlightState::ARM_REQ, in.now);
-                out.entered = true;
                 out.log = "切 offboard 成功,解锁";
             }
             else if (el > 5.0)
             {
                 enter(FlightState::DONE, in.now);
-                out.entered = true;
                 out.error = true;
                 out.log = "切offboard超时,检查心跳流";
             }
@@ -50,13 +46,11 @@ FlightOutput FlightStateMachine::tick(const FlightInput& in)
             if (in.armed)
             {
                 enter(FlightState::TAKEOFF, in.now);
-                out.entered = true;
                 out.log = "解锁成功,爬升至2m";
             }
             else if (el > 5.0)
             {
                 enter(FlightState::DONE, in.now);
-                out.entered = true;
                 out.error = true;
                 out.log = "解锁超时,检查心跳流";
             }
@@ -65,7 +59,6 @@ FlightOutput FlightStateMachine::tick(const FlightInput& in)
             if (in.pos_z < in.ground_z - in.target_altitude + 0.1)
             {
                 enter(FlightState::MISSION, in.now);
-                out.entered = true;
                 out.log = "已爬升至指定高度,开始任务";
                 out.start_mission = true;
                 out.mission_log = "开始搜索标记";
@@ -73,7 +66,6 @@ FlightOutput FlightStateMachine::tick(const FlightInput& in)
             else if (el > 20.0)
             {
                 enter(FlightState::LAND, in.now);
-                out.entered = true;
                 out.error = true;
                 out.log = "爬升超时,直接降落";
             }
@@ -82,7 +74,6 @@ FlightOutput FlightStateMachine::tick(const FlightInput& in)
             if (in.mission_done || in.mission_failed)
             {
                 enter(FlightState::LAND, in.now);
-                out.entered = true;
                 out.log = "开始降落";
                 out.end_mission = true;
                 out.mission_log = in.mission_done ? "对准完成" : "对准失败";
@@ -92,7 +83,6 @@ FlightOutput FlightStateMachine::tick(const FlightInput& in)
             if (!in.armed)
             {
                 enter(FlightState::DONE, in.now);
-                out.entered = true;
                 out.log = "已落地并上锁";
             }
             break;
@@ -103,7 +93,6 @@ FlightOutput FlightStateMachine::tick(const FlightInput& in)
             }
             break;
     }
-    out.state = state_;
     return out;
 }
 

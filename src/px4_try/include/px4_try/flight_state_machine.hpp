@@ -17,8 +17,6 @@ struct FlightInput {
 };
 
 struct FlightOutput {
-    FlightState state = FlightState::WAIT;
-    bool entered = false;            // 本拍是否发生迁移
     const char* log = nullptr;       // 迁移日志,节点层打印
     bool error = false;
     bool start_mission = false;      // 视觉状态机应 reset 到 SEARCHING

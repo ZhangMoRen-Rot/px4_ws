@@ -31,7 +31,6 @@ private:
     void tick();
 
     void marker_get();          // TF 转换 + 新鲜度判定
-    void update_target();       // 非 MISSION 状态下的 tz 逻辑
     px4_try::Pose2D pose2d() const;
 
     void publish_setpoint();

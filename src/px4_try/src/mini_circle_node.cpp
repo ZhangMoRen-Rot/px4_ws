@@ -86,8 +86,6 @@ void MiniCircleNode::tick()
         mission_failed_ = (mo.result == px4_try::MissionResult::FAILED);
     }
 
-    update_target();
-
     // 飞行状态机:把 px4 消息翻译成纯值喂进去
     px4_try::FlightInput in;
     in.offboard = (status_.nav_state == VehicleStatus::NAVIGATION_STATE_OFFBOARD);
@@ -133,6 +131,7 @@ void MiniCircleNode::tick()
         case px4_try::FlightState::TAKEOFF:
             RCLCPP_INFO_THROTTLE(get_logger(), *get_clock(), 1000,
                 "爬升中：高度%.2f m (NED z=%.2f)", ground_z_ - odom_.position[2], odom_.position[2]);
+            tz_ = ground_z_ - target_altitude_;
             break;
         case px4_try::FlightState::LAND:
             if (status_.nav_state != VehicleStatus::NAVIGATION_STATE_AUTO_LAND &&
@@ -182,21 +181,6 @@ void MiniCircleNode::marker_get()
     {
         RCLCPP_WARN_THROTTLE(get_logger(), *get_clock(), 5000, "TF 转换失败:%s", ex.what());
         marker_detected_ = false;
-    }
-}
-
-void MiniCircleNode::update_target()
-{
-    switch (fsm_.state())
-    {
-        case px4_try::FlightState::TAKEOFF:
-            tz_ = ground_z_ - target_altitude_;
-            break;
-        case px4_try::FlightState::LAND:
-            tz_ = odom_.position[2];   // 交接期间保持当前高度,不跟 PX4 抢
-            break;
-        default:
-            break;
     }
 }
 
