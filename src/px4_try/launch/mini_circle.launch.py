@@ -25,9 +25,16 @@ def generate_launch_description():
         description = "到达目标点的距离阈值"
     )
     arrive_dist = LaunchConfiguration('arrive_dist')
+    marker_stale_timeout_arg = DeclareLaunchArgument(
+        "marker_stale_timeout",
+        default_value = '0.5',
+        description = "标记丢失超时时间"
+    )
+    marker_stale_timeout = LaunchConfiguration('marker_stale_timeout')
     return LaunchDescription([
         altitude_arg,
         arrive_dist_arg,
+        marker_stale_timeout_arg,
         Node(
             package="tf2_ros",
             executable = "static_transform_publisher",
@@ -60,7 +67,9 @@ def generate_launch_description():
         Node(
             package="px4_try",
             executable = "mini_circle",
-            parameters=[{"takeoff_height": ParameterValue(altitude, value_type=float), "arrive_dist": ParameterValue(arrive_dist, value_type=float)}],
+            parameters=[{"takeoff_height": ParameterValue(altitude, value_type=float),
+                          "arrive_dist": ParameterValue(arrive_dist, value_type=float), 
+                          "marker_stale_timeout": ParameterValue(marker_stale_timeout, value_type=float)}],
             output="screen",
             on_exit = EmitEvent(event=Shutdown(reason="降落完成,退出launch文件")),
         ),

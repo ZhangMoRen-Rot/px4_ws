@@ -64,6 +64,8 @@ MiniCircleNode::MiniCircleNode() : Node("mini_circle")
     mission_cfg_.align_timeout = this->get_parameter("align_timeout").as_double();
     declare_parameter("lost_timeout", mission_cfg_.lost_timeout);
     mission_cfg_.lost_timeout = this->get_parameter("lost_timeout").as_double();
+    declare_parameter("marker_stale_timeout", marker_stale_timeout_);
+    marker_stale_timeout_ = this->get_parameter("marker_stale_timeout").as_double();
 }
 
 void MiniCircleNode::tick()
@@ -179,7 +181,7 @@ px4_try::Pose2D MiniCircleNode::pose2d() const
 void MiniCircleNode::marker_get()
 {
     if(aruco_pose_.header.frame_id.empty()) return;      // 还没收到过标记
-    if((now() - last_marker_time_).seconds() > 0.5)      // 超过 0.5 秒没新消息,认为丢失
+    if((now() - last_marker_time_).seconds() > marker_stale_timeout_)      // 超过 0.5 秒没新消息,认为丢失
     {
         marker_detected_ = false;
         return;

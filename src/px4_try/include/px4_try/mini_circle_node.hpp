@@ -70,6 +70,7 @@ private:
     double marker_dx_ = 0.0, marker_dy_ = 0.0;   // base_link 下标记偏移(FRD:y 朝右)
     double marker_wx_ = 0.0, marker_wy_ = 0.0;
     bool has_marker_ = false, landing_reported_ = false;
+    double marker_stale_timeout_ = 0.5;
     double target_altitude_ = 3.0;
 
     double last_cmd_sec_ = 0.0;          // 周期指令节流
