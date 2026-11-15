@@ -63,5 +63,15 @@ def generate_launch_description():
             arguments = ["-d", rviz_config],
             parameters=[{"use_sim_time": True}],
             output="screen",
+        ),
+        Node(
+            package="rqt_graph",
+            executable = "rqt_graph",
+            output="screen",
+        ),
+        Node(
+            package="rqt_console",
+            executable = "rqt_console",
+            output="screen",
         )
     ])
