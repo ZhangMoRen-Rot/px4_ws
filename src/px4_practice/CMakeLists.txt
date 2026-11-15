@@ -11,6 +11,12 @@ find_package(px4_msgs REQUIRED)
 find_package(sensor_msgs REQUIRED)
 find_package(geometry_msgs REQUIRED)
 find_package(tf2_ros REQUIRED)
+find_package(OpenCV REQUIRED)
+
+add_executable(aruco_detector src/aruco-detector.cpp)
+ament_target_dependencies(aruco_detector rclcpp sensor_msgs geometry_msgs tf2)
+target_link_libraries(aruco_detector ${OpenCV_LIBS})
+install(TARGETS aruco_detector DESTINATION lib/${PROJECT_NAME})
 
 add_executable(odometry_reader src/odometry_reader.cpp)
 ament_target_dependencies(odometry_reader rclcpp px4_msgs)

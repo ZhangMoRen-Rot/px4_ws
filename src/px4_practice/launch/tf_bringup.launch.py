@@ -34,6 +34,16 @@ def generate_launch_description():
                        '0','0','0','base_link','camera_link'],
             output='screen',
         ),
+        # L22：朝下相机。pitch 90 度让 +X（前）变成 -Z（下）。
+        # 参数顺序是 x y z yaw pitch roll parent child。
+        Node(
+            package='tf2_ros',
+            executable='static_transform_publisher',
+            name='tf_camera_down',
+            arguments=['0.108','0','-0.01',
+                       '0','1.5708','0','base_link','camera_down_link'],
+            output='screen',
+        ),
         Node(
             package='px4_practice',
             executable='tf_broadcaster',
