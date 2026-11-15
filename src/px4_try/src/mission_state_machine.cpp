@@ -7,8 +7,18 @@ void MissionStateMachine::set(State s, double now)
     state_ = s;
     enter_time_ = now;
 }
+double MissionStateMachine::median_dist() const
+{
+    if(dist_n_ == 0)return 1e9;
+    if(dist_n_ == 1)return dist_buf_[0];
+    if(dist_n_ == 2)return 0.5 * (dist_buf_[0] + dist_buf_[1]);
+    const double x = dist_buf_[0], y = dist_buf_[1], z = dist_buf_[2];
+    if((x<=y && y<=z) || (z<=y && y <=x)) return y;
+    if((y<=x && x<=z) || (z<=x && x <=y)) return x;
+    return z;
+}
 
-MissionOutput MissionStateMachine::tick(bool detected, double dist, double now, const MissionConfig& cfg)
+MissionOutput MissionStateMachine::tick(bool detected, double dist, double now, uint32_t sample_id, const MissionConfig& cfg)
 {
     MissionOutput out;
     const double el = now - enter_time_;
@@ -36,8 +46,16 @@ MissionOutput MissionStateMachine::tick(bool detected, double dist, double now, 
             }
             else
             {
+                if(!has_sample_ || sample_id != last_sample_)
+                {
+                    last_sample_ = sample_id;
+                    has_sample_ = true;
+                    dist_buf_[dist_idx_] = dist;
+                    dist_idx_ = (dist_idx_ + 1) % 3;
+                    if(dist_n_ < 3) ++dist_n_;
+                }
                 out.servo = true;
-                if (dist < cfg.arrive_dist)
+                if (median_dist() < cfg.arrive_dist)
                 {
                     out.result = MissionResult::DONE;
                 }

@@ -47,6 +47,7 @@ MiniCircleNode::MiniCircleNode() : Node("mini_circle")
         "/aruco/pose", qos, [this](const PoseStamped::SharedPtr msg) {
             aruco_pose_ = *msg;
             last_marker_time_ = now();
+            ++detection_seq_;
         });
 
     tf_buffer_ = std::make_shared<tf2_ros::Buffer>(this->get_clock());
@@ -82,7 +83,7 @@ void MiniCircleNode::tick()
         marker_get();              // 更新标记偏移与新鲜度
         tz_ = ground_z_ - target_altitude_;   // 任务期间恒定高度
         const double dist = std::hypot(marker_dx_, marker_dy_);
-        const auto mo = msm_.tick(marker_detected_, dist, now_sec, mission_cfg_);
+        const auto mo = msm_.tick(marker_detected_, dist, now_sec, detection_seq_, mission_cfg_);
         if (mo.log)
         {
             if (mo.error) RCLCPP_ERROR(get_logger(), "%s", mo.log);
@@ -226,7 +227,7 @@ void MiniCircleNode::report_landing_error()
     }
     const double dx = t.transform.translation.x - marker_wx_;
     const double dy = t.transform.translation.y - marker_wy_;
-    RCLCPP_INFO(get_logger(), "落点误差:%.1f cm (dx=%.3f dy=%.3f)", std::hypot(dx,dy)*100.0, dx, dy);
+    RCLCPP_INFO(get_logger(), "落点误差:%.1f cm (dx=%.3f dy=%.3f) 最后目标(%.3f, %.3f)", std::hypot(dx,dy)*100.0, dx, dy, tx_, ty_);
 }
 void MiniCircleNode::publish_setpoint()
 {

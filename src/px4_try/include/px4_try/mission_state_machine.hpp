@@ -1,5 +1,5 @@
 #pragma once
-
+#include <cstdint>
 namespace px4_try {
 
 // 视觉状态机只报告结果,飞行状态去哪由飞行状态机决定
@@ -24,7 +24,8 @@ public:
     enum class State { SEARCHING, TRACKING, LOST, LANDING };
 
     // 输入:本拍是否检测到标记、到标记的水平距离(m)、当前时间(秒)
-    MissionOutput tick(bool detected, double dist, double now, const MissionConfig& cfg);
+    MissionOutput tick(bool detected, double dist, double now, 
+        uint32_t sample_id,const MissionConfig& cfg);
 
     // 外部强制切状态(飞行状态机开始/结束任务时用)
     void set(State s, double now);
@@ -32,7 +33,14 @@ public:
 
 private:
     State state_ = State::SEARCHING;
+    double median_dist() const; //中值滤波,来提高无人机降落的稳定性
+    int dist_idx_ = 0;
+    bool has_sample_ = false;
+    uint32_t last_sample_ = 0;
+    double dist_buf_[3] = {0.0, 0.0, 0.0}; //滤波3值
+    int dist_n_ = 0;
     double enter_time_ = 0.0;
+
 };
 
 } // namespace px4_try

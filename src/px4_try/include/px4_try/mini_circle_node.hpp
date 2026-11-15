@@ -72,6 +72,7 @@ private:
     bool has_marker_ = false, landing_reported_ = false;
     double marker_stale_timeout_ = 0.5;
     double target_altitude_ = 3.0;
+    uint32_t detection_seq_ = 0;
 
     double last_cmd_sec_ = 0.0;          // 周期指令节流
     rclcpp::Time last_marker_time_{0, 0, RCL_ROS_TIME};
