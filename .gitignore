@@ -7,6 +7,9 @@ log/
 bags/
 *.ulg
 
+# 建图产物
+maps/
+
 # Python
 __pycache__/
 *.pyc
