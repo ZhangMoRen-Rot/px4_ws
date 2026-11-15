@@ -46,7 +46,7 @@ FlightOutput FlightStateMachine::tick(const FlightInput& in)
             if (in.armed)
             {
                 enter(FlightState::TAKEOFF, in.now);
-                out.log = "解锁成功,爬升至2m";
+                out.log = "解锁成功,开始爬升";
             }
             else if (el > 5.0)
             {

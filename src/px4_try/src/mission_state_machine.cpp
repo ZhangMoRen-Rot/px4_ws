@@ -8,7 +8,7 @@ void MissionStateMachine::set(State s, double now)
     enter_time_ = now;
 }
 
-MissionOutput MissionStateMachine::tick(bool detected, double dist, double now)
+MissionOutput MissionStateMachine::tick(bool detected, double dist, double now, const MissionConfig& cfg)
 {
     MissionOutput out;
     const double el = now - enter_time_;
@@ -21,7 +21,7 @@ MissionOutput MissionStateMachine::tick(bool detected, double dist, double now)
                 out.servo = true;
                 out.log = "捕获标记,开始对准";
             }
-            else if (el > 5.0)
+            else if (el > cfg.search_timeout)
             {
                 out.result = MissionResult::FAILED;
                 out.error = true;
@@ -37,11 +37,11 @@ MissionOutput MissionStateMachine::tick(bool detected, double dist, double now)
             else
             {
                 out.servo = true;
-                if (dist < 0.1)
+                if (dist < cfg.arrive_dist)
                 {
                     out.result = MissionResult::DONE;
                 }
-                else if (el > 20.0)
+                else if (el > cfg.align_timeout)
                 {
                     out.result = MissionResult::FAILED;
                     out.error = true;
@@ -56,7 +56,7 @@ MissionOutput MissionStateMachine::tick(bool detected, double dist, double now)
                 out.servo = true;
                 out.log = "重新捕获标记";
             }
-            else if (el > 3.0)
+            else if (el > cfg.lost_timeout)
             {
                 out.result = MissionResult::FAILED;
                 out.error = true;

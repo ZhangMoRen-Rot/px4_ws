@@ -60,6 +60,7 @@ private:
     px4_try::FlightStateMachine fsm_;
     px4_try::MissionStateMachine msm_;
     px4_try::VisionServo servo_;
+    px4_try::MissionConfig mission_cfg_;
 
     bool has_odom_ = false, has_status_ = false, ground_set_ = false, marker_detected_ = false;
     bool mission_done_ = false, mission_failed_ = false;

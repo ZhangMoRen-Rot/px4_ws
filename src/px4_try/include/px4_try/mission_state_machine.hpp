@@ -11,7 +11,12 @@ struct MissionOutput {
     const char* log = nullptr;     // 状态切换/错误提示,由节点层打印
     bool error = false;            // log 按 ERROR 级打印
 };
-
+struct MissionConfig{
+    double search_timeout = 5.0;
+    double arrive_dist = 0.1;
+    double align_timeout = 20.0;
+    double lost_timeout = 3.0;
+};
 // SEARCHING -> TRACKING -> (LOST -> TRACKING)* -> 返回结果
 // LANDING 由外部(飞行状态机)切入,本状态机不再推进
 class MissionStateMachine {
@@ -19,7 +24,7 @@ public:
     enum class State { SEARCHING, TRACKING, LOST, LANDING };
 
     // 输入:本拍是否检测到标记、到标记的水平距离(m)、当前时间(秒)
-    MissionOutput tick(bool detected, double dist, double now);
+    MissionOutput tick(bool detected, double dist, double now, const MissionConfig& cfg);
 
     // 外部强制切状态(飞行状态机开始/结束任务时用)
     void set(State s, double now);

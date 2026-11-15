@@ -55,6 +55,15 @@ MiniCircleNode::MiniCircleNode() : Node("mini_circle")
 
     this->declare_parameter("takeoff_height", 3.0);
     target_altitude_ = this->get_parameter("takeoff_height").as_double();
+
+    declare_parameter("search_timeout", mission_cfg_.search_timeout);
+    mission_cfg_.search_timeout = this->get_parameter("search_timeout").as_double();
+    declare_parameter("arrive_dist", mission_cfg_.arrive_dist);
+    mission_cfg_.arrive_dist = this->get_parameter("arrive_dist").as_double();
+    declare_parameter("align_timeout", mission_cfg_.align_timeout);
+    mission_cfg_.align_timeout = this->get_parameter("align_timeout").as_double();
+    declare_parameter("lost_timeout", mission_cfg_.lost_timeout);
+    mission_cfg_.lost_timeout = this->get_parameter("lost_timeout").as_double();
 }
 
 void MiniCircleNode::tick()
@@ -71,7 +80,7 @@ void MiniCircleNode::tick()
     {
         tz_ = ground_z_ - target_altitude_;   // 任务期间恒定高度
         const double dist = std::hypot(marker_dx_, marker_dy_);
-        const auto mo = msm_.tick(marker_detected_, dist, now_sec);
+        const auto mo = msm_.tick(marker_detected_, dist, now_sec, mission_cfg_);
         if (mo.log)
         {
             if (mo.error) RCLCPP_ERROR(get_logger(), "%s", mo.log);
