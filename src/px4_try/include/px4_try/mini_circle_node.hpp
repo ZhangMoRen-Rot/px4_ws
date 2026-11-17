@@ -75,5 +75,7 @@ private:
     uint32_t detection_seq_ = 0;
 
     double last_cmd_sec_ = 0.0;          // 周期指令节流
+    int last_try_cout_ = 0;            // 上次打印的尝试次数,避免重复打印
+    bool alt_reached_ = false;        // 当前高度是否达到目标高度,用于升高后再给一段时间来捕获标记
     rclcpp::Time last_marker_time_{0, 0, RCL_ROS_TIME};
 };

@@ -10,26 +10,32 @@ struct MissionOutput {
     bool servo = false;            // 本拍是否需要重算伺服目标点
     const char* log = nullptr;     // 状态切换/错误提示,由节点层打印
     bool error = false;            // log 按 ERROR 级打印
+    bool raise = false;          // 本拍是否需要升高,由节点层决定升高高度
 };
 struct MissionConfig{
-    double search_timeout = 5.0;
-    double arrive_dist = 0.1;
-    double align_timeout = 20.0;
-    double lost_timeout = 3.0;
+    double search_timeout = 5.0; //每个高度的搜索窗口,超时则升高重试;重试用完仍没找到则任务失败
+    double arrive_dist = 0.1;   // 对准误差小于arrive_dist时认为对准成功
+    double align_timeout = 20.0; //对准超时,误差仍大于arrive_dist则任务失败
+    double lost_timeout = 3.0; //标记丢失后,在lost_timeout内重新捕获则继续任务,否则任务失败
+    double retry_height = 0.5; // 每次升高时的高度增量
+    int max_retries = 3;   // 超过最大重试次数则任务失败
+    double research_timeout = 1.0; //到位后在这一高度上搜索的时长,不含爬升时间
 };
-// SEARCHING -> TRACKING -> (LOST -> TRACKING)* -> 返回结果
+// SEARCHING --搜索超时--> RESEARCH(升高) --到位--> 在 RESEARCH 里重新计满窗口
+// TRACKING <-> LOST;DONE / FAILED 由本状态机返回
 // LANDING 由外部(飞行状态机)切入,本状态机不再推进
 class MissionStateMachine {
 public:
-    enum class State { SEARCHING, TRACKING, LOST, LANDING };
+    enum class State { SEARCHING, TRACKING, LOST, LANDING, RESEARCH };
 
-    // 输入:本拍是否检测到标记、到标记的水平距离(m)、当前时间(秒)
+    // 输入:本拍是否检测到标记、到标记的水平距离(m)、当前时间(秒)、
+    //      检测序号、是否已到达目标高度(由节点层算好传入)
     MissionOutput tick(bool detected, double dist, double now, 
-        uint32_t sample_id,const MissionConfig& cfg);
+        uint32_t sample_id, bool alt_reached,const MissionConfig& cfg);
 
     // 外部强制切状态(飞行状态机开始/结束任务时用)
     void set(State s, double now);
-    State state() const { return state_; }
+    State state() const { return state_; };
 
 private:
     State state_ = State::SEARCHING;
@@ -39,8 +45,9 @@ private:
     uint32_t last_sample_ = 0;
     double dist_buf_[3] = {0.0, 0.0, 0.0}; //滤波3值
     int dist_n_ = 0;
-    double enter_time_ = 0.0;
-
+    double enter_time_ = 0.0;  //当前观察窗口的起点
+    int try_count_ = 0; //已升高次数,只在 SEARCHING / RESEARCH 的超时分支递增
+    bool reached_edge_ = false; //上一拍是否已到位,用于检测上升沿
 };
 
 } // namespace px4_try

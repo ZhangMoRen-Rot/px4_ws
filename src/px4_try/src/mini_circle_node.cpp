@@ -81,21 +81,31 @@ void MiniCircleNode::tick()
     if (fsm_.state() == px4_try::FlightState::MISSION)
     {
         marker_get();              // 更新标记偏移与新鲜度
-        tz_ = ground_z_ - target_altitude_;   // 任务期间恒定高度
         const double dist = std::hypot(marker_dx_, marker_dy_);
-        const auto mo = msm_.tick(marker_detected_, dist, now_sec, detection_seq_, mission_cfg_);
+
+        if(std::fabs(odom_.position[2] - (ground_z_ - target_altitude_)) < 0.15) alt_reached_ = true; //用以判断高度是否达到
+        else alt_reached_ = false;
+
+        const auto mo = msm_.tick(marker_detected_, dist, now_sec, detection_seq_, alt_reached_, mission_cfg_);
         if (mo.log)
         {
             if (mo.error) RCLCPP_ERROR(get_logger(), "%s", mo.log);
             else RCLCPP_INFO(get_logger(), "   [MISSION] %s", mo.log);
         }
-        if (mo.servo)
+        if(mo.raise)
+        {
+            target_altitude_ += mission_cfg_.retry_height;  //每次升高
+            ++last_try_cout_;
+            RCLCPP_INFO(get_logger(), "   [MISSION] 已尝试 %d 次", last_try_cout_);
+        }
+        else if (mo.servo)
         {
             const auto t = servo_.step(pose2d(), {marker_dx_, marker_dy_}, ground_z_, target_altitude_);
             tx_ = t.tx; ty_ = t.ty; tz_ = t.tz;
         }
         mission_done_ = (mo.result == px4_try::MissionResult::DONE);
         mission_failed_ = (mo.result == px4_try::MissionResult::FAILED);
+        tz_ = ground_z_ - target_altitude_;   // 任务期间恒定高度
     }
 
     // 飞行状态机:把 px4 消息翻译成纯值喂进去

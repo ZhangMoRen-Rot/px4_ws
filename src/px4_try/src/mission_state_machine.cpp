@@ -18,9 +18,11 @@ double MissionStateMachine::median_dist() const
     return z;
 }
 
-MissionOutput MissionStateMachine::tick(bool detected, double dist, double now, uint32_t sample_id, const MissionConfig& cfg)
+MissionOutput MissionStateMachine::tick(bool detected, double dist, double now, uint32_t sample_id, bool alt_reached,const MissionConfig& cfg)
 {
     MissionOutput out;
+    if(state_ == State::RESEARCH && alt_reached && !reached_edge_) enter_time_ = now;
+    reached_edge_ = alt_reached;
     const double el = now - enter_time_;
     switch (state_)
     {
@@ -33,9 +35,19 @@ MissionOutput MissionStateMachine::tick(bool detected, double dist, double now, 
             }
             else if (el > cfg.search_timeout)
             {
-                out.result = MissionResult::FAILED;
-                out.error = true;
-                out.log = "搜索超时,画面里没有标记";
+                if(try_count_ < cfg.max_retries)
+                {
+                    ++try_count_;
+                    set(State::RESEARCH, now);
+                    out.raise = true;
+                    out.log = "搜索超时,画面里没有标记,准备升高";
+                }
+                else
+                {
+                    out.result = MissionResult::FAILED;
+                    out.error = true;
+                    out.log = "搜索超时,画面里没有标记,超过最大重试次数";
+                }
             }
             break;
         case State::TRACKING:
@@ -79,6 +91,28 @@ MissionOutput MissionStateMachine::tick(bool detected, double dist, double now, 
                 out.result = MissionResult::FAILED;
                 out.error = true;
                 out.log = "丢失超过 3 秒,放弃对准";
+            }
+            break;
+        case State::RESEARCH:
+            if(detected)
+            {
+                set(State::TRACKING, now);
+                out.log = "成功初次捕获标记,开始对准";
+                out.servo = true;
+            }
+            else if(alt_reached && el > cfg.research_timeout)
+            {
+                if(try_count_ < cfg.max_retries)
+                {
+                    ++try_count_;
+                    out.raise = true;
+                }
+                else
+                {
+                    out.result = MissionResult::FAILED;
+                    out.error = true;
+                    out.log = "升高后仍未捕获标记,失败";
+                }
             }
             break;
         case State::LANDING:
