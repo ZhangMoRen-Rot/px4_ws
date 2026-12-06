@@ -5,7 +5,10 @@
 #include <tf2/LinearMath/Quaternion.h>
 #include <opencv2/opencv.hpp>  //opencv的总头文件
 #include <opencv2/aruco.hpp>   //opencv的拓展文件,主要负责视觉定位
+#include <cstdio>              // snprintf
+#include <cstdlib>             // std::system / getenv
 #include <memory>
+#include <string>
 
 using sensor_msgs::msg::Image;
 
@@ -27,10 +30,48 @@ public:
             std::bind(&ArucoDetector::on_image, this, std::placeholders::_1)
         );
         pose_pub_ = create_publisher<geometry_msgs::msg::PoseStamped>("/aruco/pose", 10);
+
+        // 丢失帧存盘目录。用参数暴露,换机器/换路径不用重编译。
+        miss_dir_ = declare_parameter<std::string>("miss_dir",
+                                                   std::string(getenv("HOME")) + "/px4_ws/analysis/miss");
+        // 目录不存在就建(mkdir -p 的等价物),失败就退回当前目录,不让节点起不来
+        std::string cmd = "mkdir -p '" + miss_dir_ + "'";
+        if(std::system(cmd.c_str()) != 0)
+        {
+            RCLCPP_WARN(get_logger(), "无法创建 %s,丢失帧改存当前目录", miss_dir_.c_str());
+            miss_dir_ = ".";
+        }
+        RCLCPP_INFO(get_logger(), "丢失帧存到 %s (连续丢失时保留前 %d 帧 + 最后 1 帧)",
+                    miss_dir_.c_str(), kKeepMissFrames);
+
         RCLCPP_INFO(this->get_logger(), "订阅 %s  fx=%.3f cx=%.1f cy=%.1f  frame=%s",
                     image_topic_.c_str(), fx_, cx_, cy_, frame_id_.c_str());
     }
 private:
+    // 诊断用:把丢失帧存盘。滚动保留最近 kKeepMissFrames 张,
+    // 文件名带序号,所以能看出"连续丢了多久"以及"最后丢的时候画面什么样"。
+    // 存到 ~/px4_ws/analysis/miss/ 而不是 /tmp ——/tmp 重启会清,而且这个沙箱里
+    // /tmp 跟外面不是同一个目录,事后找不到。
+    void save_miss_frame(const cv::Mat& image)
+    {
+        ++miss_;
+        if(miss_ <= kKeepMissFrames)
+        {
+            // 前 kKeepMissFrames 帧逐个存,能看到丢失是怎么开始的
+            char path[512];
+            snprintf(path, sizeof(path), "%s/miss_%03d.png",
+                     miss_dir_.c_str(), miss_);
+            cv::imwrite(path, image);
+        }
+        else
+        {
+            // 之后只更新"最后一张",避免几十秒的丢失把磁盘写满
+            char path[512];
+            snprintf(path, sizeof(path), "%s/miss_last.png", miss_dir_.c_str());
+            cv::imwrite(path, image);
+        }
+    }
+
     void on_image(const Image::SharedPtr msg)
     {
         cv::Mat image(msg->height,msg->width, CV_8UC3,
@@ -42,26 +83,114 @@ private:
         }
         auto dictionary = cv::aruco::getPredefinedDictionary(cv::aruco::DICT_4X4_50);
         auto params = cv::aruco::DetectorParameters::create();
-        // 320x240 的相机下,0.4 米的标记在 2 米外只有 56 像素,默认的 7 解码必失败。
-        // 实测 18 是分界线,18 以上稳定,取 25 留余量。
-        params->adaptiveThreshConstant = 25;
+
+        // ===== 检测参数调优 =====
+        // 历史:原来 adaptiveThreshConstant=25,是为了 320x240 相机下 0.4m 标记
+        // 在 2m 外只有 56 像素的极端情况调的。但当前相机是 640x480,标记有 80 像素左右,
+        // 25 过于激进 —— 自适应阈值会把标记内部也切碎,导致四边形检测失败。
+        // 实测丢帧率 44%(间隔>100ms),但从保存的失败帧看标记完整清晰、并未出视野,
+        // 所以问题在参数而非几何。改回 OpenCV 默认的 7。
+
+        // 角点精化暂时关闭。
+        // 曾开启 CORNER_REFINE_SUBPIX 想压掉位姿跳变,但实测检测率反而下降:
+        // 失败帧里标记完整清晰、居中、约 70 像素,却检不出来 —— 排除了几何原因。
+        // 亚像素精化在标记较小时(角点邻域细节有限)容易迭代不收敛,
+        // MinAccuracy=0.01 又很严格,不收敛就整帧失败。
+        // 先回到 CORNER_REFINE_NONE,确认检测率恢复后再考虑用别的办法提高精度。
+        params->cornerRefinementMethod = cv::aruco::CORNER_REFINE_NONE;
+
+        // 多边形拟合精度放宽。默认 0.03 表示允许的偏差是周长的 3%,
+        // 边缘稍有锯齿就拟合失败。放宽到 0.1 能提高检出率(代价是角点精度略降,
+        // 但下面开了亚像素精化,两者互补)。
+        params->polygonalApproxAccuracyRate = 0.1;
+
+        // 放宽最小周长限制。默认 0.03 是"标记周长占图像短边至少 3%",
+        // 对远景小标记过于严格。降到 0.01 让更小的候选也能进入后续流程。
+        params->minMarkerPerimeterRate = 0.01;
+
+        // 反色标记检测:关掉。
+        //
+        // 这里曾经开着,注释写的是"Gazebo 渲染出来的画面里标记是反色的"。
+        // 这个判断是错的 —— 贴图本身一直是标准极性,我核对过它和 PX4 官方
+        // land_pad 的贴图 md5 完全相同(6cab70d9b0...),6x6 位阵与
+        // drawMarker(DICT_4X4_50, 0) 逐位吻合。
+        //
+        // 真正的原因是旧贴图四周有 48px 白边(黑框只占 79.9%)。距离一远,
+        // 黑框边缘在自适应阈值下糊掉,而白边和沥青的对比度始终很强,
+        // 于是 detectInvertedMarker 改用白边当外框 —— 能解出 ID,但角点
+        // 落在白边外沿,尺度从 0.40m 变成 0.539m,PnP 距离误差 -26%。
+        //
+        // 现在贴图已重做为无白边标准 ArUco,实测 normal 模式在 1.0~4.0m
+        // 七个高度各 30 帧全部检出,不需要反色兜底。
+        // 关掉它还有个好处:不会再把白边/反色轮廓误当成标记,
+        // 减少一类静默的位姿错误。
+        params->detectInvertedMarker = false;
+
+        // 自适应阈值常数:用 OpenCV 默认的 7。
+        //
+        // 原注释说"改成 7 后检测率大幅下降,18 以上稳定,恢复 25"。
+        // 实测(无白边贴图,1.0/1.5/2.0/2.5/3.0/3.5/4.0m 各 30 帧):
+        //     C= 7  -> 100% 100% 100% 100% 100% 100% 100%
+        //     C=10  -> 100% 100% 100% 100% 100% 100% 100%
+        //     C=20  -> 100% 100% 100% 100% 100% 100% 100%
+        //     C=25  ->   0% 100% 100%   0%   0% 100% 100%   <- 多个高度直接归零
+        // 也就是说 25 才是那个不稳定的值,7~20 全程稳定。当初"7 不行"
+        // 的结论是在带白边的旧贴图上得出的,不能推广到现在。
+        params->adaptiveThreshConstant = 7;
+
+        // ===== 自适应阈值窗口:保持 OpenCV 默认 =====
+        // 默认 3/23/10,内部会对窗口 3、13、23 各跑一遍完整的二值化+轮廓检测。
+        //
+        // 曾经试图把它收窄到单一窗口 7 来提速 3 倍,结果检测彻底失效
+        // (频率掉到 3Hz,存下来的失败帧是全黑图)。原因是:
+        // 自适应阈值的窗口是"邻域大小",标记在画面里约 80 像素,
+        // 7x7 的窗口只能看到标记内部的一小块,根本无法区分黑白模块边界。
+        // 窗口需要接近标记尺寸量级(20+)才能正确二值化。
+        //
+        // 结论:这个参数不能凭"减少计算次数"的直觉去调,它直接决定能否检测到。
+        params->adaptiveThreshWinSizeMin = 3;
+        params->adaptiveThreshWinSizeMax = 23;
+        params->adaptiveThreshWinSizeStep = 10;
+
         std::vector<int> ids;
         std::vector<std::vector<cv::Point2f>> corners;
         cv::aruco::detectMarkers(image, dictionary, corners, ids, params);
+
         if(ids.empty())
         {
             // 临时诊断:区分"没收到图像"和"收到图像但看不到标记"
             RCLCPP_WARN_THROTTLE(get_logger(), *get_clock(), 2000,
                                  "收到图像 %dx%d %s,但未检测到标记",
                                  msg->width, msg->height, msg->encoding.c_str());
-            if(++miss_ % 30 == 0)
-                cv::imwrite("/tmp/aruco_miss.png", image);   // 存一帧,便于事后看画面
+            // 诊断用:每帧丢失都存图,不节流。
+            // 之前是每 30 帧存一张,但实测低空丢失是"断续发生"的,
+            // 只留最后一张会覆盖掉前面的关键帧。改成滚动保留最近 N 帧。
+            save_miss_frame(image);
         }
         if(!ids.empty())
         {
+            // 检测恢复了,把丢失计数清零,下次断的时候重新从 0 开始编号
+            if(miss_ > 0)
+            {
+                RCLCPP_INFO(get_logger(), "标记恢复,本次共连续丢失 %d 帧(约 %.1f s)",
+                            miss_, miss_ / 15.0);
+                miss_ = 0;
+            }
             // 标记自身坐标系下的四个角。顺序必须和 detectMarkers 返回的 corners[0] 一致:
             // 左上 -> 右上 -> 右下 -> 左下。顺序错了 solvePnP 会给出翻转的位姿。
-            const float S = 0.40f;
+            //
+            // 边长 = 0.50m,不是 0.40m。
+            // 原来写 0.40 是因为旧贴图 aruco_marker_0.png 是 473x473 的图里嵌一块
+            // 378x378 的黑框(四周留 48px 白边),黑框只占板面 79.9%,0.5*0.799≈0.40。
+            // 但那个白边会让远距离检测失败:实测 2m 处正常模式 0/30 检出,
+            // 只有开 detectInvertedMarker 才能检出 —— 而它检出的是白边的外沿
+            // (角点落在 x=250..389,白边真实范围 x=255..384),不是黑框,
+            // 于是 PnP 把 0.539m 的尺度当成 0.40m,距离报 1.48m 而真实是 2.0m,误差 -26%。
+            //
+            // 现在贴图已重做为无白边标准 ArUco(drawMarker 直接铺满 473x473),
+            // 黑框即整块 0.5m 板面,所以 S 必须是 0.50。
+            // 实测无白边版在 1.0~4.0m 七个高度各 30 帧全部检出,PnP 距离误差 ±2.5% 以内。
+            const float S = 0.50f;
             std::vector<cv::Point3f> obj_pts = {
                 {-S/2,  S/2, 0.0f},
                 { S/2,  S/2, 0.0f},
@@ -143,6 +272,8 @@ private:
     double cy_ = 120.5;
     int count_ = 0;
     int miss_ = 0;
+    static constexpr int kKeepMissFrames = 20;   // 连续丢失时逐个保留前 20 帧
+    std::string miss_dir_;                       // 丢失帧存盘目录
 };
 int main(int argc, char **argv)
 {

@@ -52,7 +52,10 @@ private:
         {
             // 标记自身坐标系下的四个角。顺序必须和 detectMarkers 返回的 corners[0] 一致:
             // 左上 -> 右上 -> 右下 -> 左下。顺序错了 solvePnP 会给出翻转的位姿。
-            const float S = 0.40f;
+            // 边长 0.50m:贴图已重做为无白边的标准 ArUco,黑框铺满整块 0.5m 板面。
+            // 旧贴图四周有 48px 白边,黑框只占 79.9%,所以这里曾写 0.40。
+            // 详见 px4_try/src/aruco_detector.cpp 里同一处的说明。
+            const float S = 0.50f;
             std::vector<cv::Point3f> obj_pts = {
                 {-S/2,  S/2, 0.0f},
                 { S/2,  S/2, 0.0f},

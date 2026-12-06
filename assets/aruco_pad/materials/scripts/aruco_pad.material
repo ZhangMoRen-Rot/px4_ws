@@ -1,0 +1,14 @@
+material ArucoPad/Marker
+{
+    technique
+    {
+        pass
+        {
+            lighting off
+            texture_unit
+            {
+                texture aruco_marker_0.png
+            }
+        }
+    }
+}
