@@ -44,8 +44,31 @@ public:
         RCLCPP_INFO(get_logger(), "丢失帧存到 %s (连续丢失时保留前 %d 帧 + 最后 1 帧)",
                     miss_dir_.c_str(), kKeepMissFrames);
 
+        // ===== 位姿合理性闸门 =====
+        // solvePnP 在标记很小、被边缘裁切、或角点拟合退化时会给出物理上不可能的
+        // 解。实测 1206_1416 那次飞行里,/aruco/pose 出现过深度 39.24m、横向 -18.88m
+        // 的野值(真实值都在 3.6m / 0m 附近),单帧跳变最大 41m。
+        // 这类野值本身比例不高(0.1%),但它对差分会造成灾难:
+        // 一次 41m 的跳变除以 68ms 就是 600 m/s,足以把任何速度估计器瞬间带飞,
+        // 而且下游 kMaxVel=0.5 的限幅只能压幅值、压不住方向,污染会一直传下去。
+        // 所以在检测器出口就把它们挡掉,不进入话题。
+        min_depth_ = declare_parameter<double>("min_marker_depth", 0.2);
+        max_depth_ = declare_parameter<double>("max_marker_depth", 10.0);
+        // 横向偏移上限(m)。深度正常但横向离谱的情况同样存在:
+        // 实测 1206_1416 第 1 帧是 (深度 39.24, 横向 -18.88),深度闸门能拦;
+        // 但如果出现 (深度 3.5, 横向 18.9) 这种,就只剩横向能判。
+        // 下视相机在半视场 32.5 度、深度 10m 时横向最多 6.4m,
+        // 取 5m 留足余量,正常飞行(横向 <1m)绝不会误伤。
+        max_lateral_ = declare_parameter<double>("max_marker_lateral", 5.0);
+        // 重投影误差上限(像素)。角点检测质量差时这个值会明显变大,
+        // 是最直接的"这个解可不可信"判据。8px 对 640x480 是宽松但有效的阈值。
+        max_reproj_err_ = declare_parameter<double>("max_reproj_error", 8.0);
+
         RCLCPP_INFO(this->get_logger(), "订阅 %s  fx=%.3f cx=%.1f cy=%.1f  frame=%s",
                     image_topic_.c_str(), fx_, cx_, cy_, frame_id_.c_str());
+        RCLCPP_INFO(this->get_logger(),
+                    "位姿闸门: 深度 [%.2f, %.1f] m, 横向 < %.1f m, 重投影误差 < %.1f px",
+                    min_depth_, max_depth_, max_lateral_, max_reproj_err_);
     }
 private:
     // 诊断用:把丢失帧存盘。滚动保留最近 kKeepMissFrames 张,
@@ -214,6 +237,60 @@ private:
             }
             else
             {
+                // ---- 闸门 1: 深度必须在物理合理区间 ----
+                // tvec 是标记在光学系下的位置,+Z 是前向距离,也就是深度。
+                // 用 z 而不是模长:横向野值(比如 -18.88m)在模长上可能被掩盖,
+                // 但深度是单目最容易判错、也最该判的量。
+                const double depth = tvec.at<double>(2);
+                bool reject = false;
+                const char* why = nullptr;
+
+                if(depth < min_depth_ || depth > max_depth_)
+                {
+                    reject = true;
+                    why = "深度超范围";
+                }
+
+                // ---- 闸门 1b: 横向偏移 ----
+                // 光学系下 x/y 是横向,模长就是离光轴的距离。
+                const double lateral = std::hypot(tvec.at<double>(0), tvec.at<double>(1));
+                if(!reject && lateral > max_lateral_)
+                {
+                    reject = true;
+                    why = "横向超范围";
+                }
+
+                // ---- 闸门 2: 重投影误差 ----
+                // 把算出的位姿重新投影回图像,和检测到的角点比。
+                // 标记很小、角点拟合退化时,这个值会明显变大,
+                // 是判断"这个解到底可不可信"最直接的手段。
+                if(!reject)
+                {
+                    std::vector<cv::Point2f> reproj;
+                    cv::projectPoints(obj_pts, rvec, tvec, K, D, reproj);
+                    double err = 0.0;
+                    for(size_t i = 0; i < reproj.size(); ++i)
+                    {
+                        err += cv::norm(reproj[i] - corners[0][i]);
+                    }
+                    err /= static_cast<double>(reproj.size());
+
+                    if(err > max_reproj_err_)
+                    {
+                        reject = true;
+                        why = "重投影误差过大";
+                    }
+                }
+
+                if(reject)
+                {
+                    ++reject_;
+                    RCLCPP_WARN_THROTTLE(get_logger(), *get_clock(), 2000,
+                        "丢弃野值(%s): 深度=%.2fm 累计丢弃 %d 帧",
+                        why, depth, reject_);
+                }
+                else
+                {
                 // ---- 光学系 -> camera_link ----
                 // 光学系: +Z 前 / +X 右 / +Y 下
                 // link  : +X 前 / +Y 左 / +Z 上
@@ -260,6 +337,7 @@ private:
                                 t_link[0], t_link[1], t_link[2],
                                 q.x(), q.y(), q.z(), q.w());
                 }
+                }   // else: 通过闸门
             }
         }
     }
@@ -274,6 +352,11 @@ private:
     int miss_ = 0;
     static constexpr int kKeepMissFrames = 20;   // 连续丢失时逐个保留前 20 帧
     std::string miss_dir_;                       // 丢失帧存盘目录
+    double min_depth_ = 0.2;                     // 位姿闸门:最小可信深度(m)
+    double max_depth_ = 10.0;                    // 位姿闸门:最大可信深度(m)
+    double max_lateral_ = 5.0;                   // 位姿闸门:横向偏移上限(m)
+    double max_reproj_err_ = 8.0;                // 位姿闸门:重投影误差上限(px)
+    int reject_ = 0;                             // 被闸门挡掉的帧数,用于统计
 };
 int main(int argc, char **argv)
 {
