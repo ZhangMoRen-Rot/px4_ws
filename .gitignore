@@ -17,3 +17,6 @@ __pycache__/
 # 编辑器
 .vscode/settings.json
 *.swp
+
+# 离线分析用的临时脚本(scratch)
+.scratch/
