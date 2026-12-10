@@ -31,6 +31,7 @@ private:
     void tick();
 
     void marker_get();          // TF 转换 + 新鲜度判定
+    bool odom_fresh() const;    // 里程计看门狗:距上一帧超过 odom_stale_timeout_ 就返回 false
     void report_landing_error();
     px4_try::Pose2D pose2d() const;
 
@@ -65,17 +66,24 @@ private:
 
     bool has_odom_ = false, has_status_ = false, ground_set_ = false, marker_detected_ = false;
     bool mission_done_ = false, mission_failed_ = false;
-    double ground_z_ = 0.0, start_x_ = 0.0, start_y_ = 0.0;
-    double tx_ = 0.0, ty_ = 0.0, tz_ = 0.0;
-    double marker_dx_ = 0.0, marker_dy_ = 0.0;   // base_link 下标记偏移(FRD:y 朝右)
-    double marker_wx_ = 0.0, marker_wy_ = 0.0;
+    double ground_z_ = 0.0, start_x_ = 0.0, start_y_ = 0.0;                                     // 任务开始时的起点位置
+    double tx_ = 0.0, ty_ = 0.0, tz_ = 0.0, t_vx_ = 0.0, t_vy_ = 0.0;                           // 目标位置,由视觉伺服输出
+    double marker_dx_ = 0.0, marker_dy_ = 0.0;                                                  // base_link 下标记偏移(FRD:y 朝右)  机体系下的偏移
+    double marker_wx_ = 0.0, marker_wy_ = 0.0;                                                  // 世界系下的位置坐标
     bool has_marker_ = false, landing_reported_ = false;
-    double marker_stale_timeout_ = 0.5;
-    double target_altitude_ = 3.0;
-    uint32_t detection_seq_ = 0;
+    double marker_stale_timeout_ = 0.5;                                                         // 标记超过这么久没新消息就认为丢失
+    double odom_stale_timeout_ = 0.5;                                                           // 里程计断流阈值(s),超过就冻结任务决策(见 tick 里的看门狗)
+    double odom_lost_land_timeout_ = 3.0;                                                       // 断流超过这么久就放弃等待,强制降落
+    bool odom_lost_ = false;                                                                    // 当前是否处于断流中;只用于"恢复的第一拍"做一次 rebase
+    double target_altitude_ = 3.0;                                                              // 目标高度
+    uint32_t detection_seq_ = 0;                                                                // 检测频率
+    uint32_t last_servo_seq_ = 0;                                                               //上一次喂给servo的序列号
 
     double last_cmd_sec_ = 0.0;          // 周期指令节流
+    double last_tick_sec_ = 0.0;         // 上一拍 tick 的时刻,用来算真实周期(下降速度按它积分)
     int last_try_cout_ = 0;            // 上次打印的尝试次数,避免重复打印
     bool alt_reached_ = false;        // 当前高度是否达到目标高度,用于升高后再给一段时间来捕获标记
-    rclcpp::Time last_marker_time_{0, 0, RCL_ROS_TIME};
+    rclcpp::Time last_marker_time_{0, 0, RCL_ROS_TIME};                                         // 上一帧标记的时间,判标记新鲜度
+    rclcpp::Time last_odom_time_{0, 0, RCL_ROS_TIME};                                           // 上一帧里程计的时间,判里程计断流
+    double marker_stamp = 0.0;                                                                  // 图像时间戳,供差分用                                    
 };

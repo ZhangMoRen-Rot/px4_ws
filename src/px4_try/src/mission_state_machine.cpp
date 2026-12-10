@@ -18,11 +18,12 @@ double MissionStateMachine::median_dist() const
     return z;
 }
 
-MissionOutput MissionStateMachine::tick(bool detected, double dist, double now, uint32_t sample_id, bool alt_reached,const MissionConfig& cfg)
+MissionOutput MissionStateMachine::tick(bool detected, double dist, double alt, double now, uint32_t sample_id, bool alt_reached,const MissionConfig& cfg)
 {
     MissionOutput out;
-    if(state_ == State::RESEARCH && alt_reached && !reached_edge_) enter_time_ = now;
+    if(state_ == State::RESEARCH && alt_reached && !reached_edge_) enter_time_ = now;  //上升沿触发
     reached_edge_ = alt_reached;
+    if(detected) last_detected_time_ = now;                                            //如果检测到标记,更新最后一次检测到标记的时刻
     const double el = now - enter_time_;
     switch (state_)
     {
@@ -56,25 +57,27 @@ MissionOutput MissionStateMachine::tick(bool detected, double dist, double now, 
                 set(State::LOST, now);
                 out.log = "标记丢失";
             }
-            else
+            else                                              //设定中值滤波来提高无人机降落的稳定性,避免因为单帧误差过大而导致无人机频繁升高/下降
             {
-                if(!has_sample_ || sample_id != last_sample_)
+                if(!has_sample_ || sample_id != last_sample_) //如果没有样本或着样本序号不一样,就更新样本
                 {
-                    last_sample_ = sample_id;
+                    last_sample_ = sample_id;               
                     has_sample_ = true;
                     dist_buf_[dist_idx_] = dist;
                     dist_idx_ = (dist_idx_ + 1) % 3;
-                    if(dist_n_ < 3) ++dist_n_;
+                    if(dist_n_ < 3) ++dist_n_;                //中值滤波,不断更新最新的3个误差样本,过滤掉单帧误差过大的情况
                 }
                 out.servo = true;
                 if (median_dist() < cfg.arrive_dist)
                 {
-                    out.result = MissionResult::DONE;
+                    //set(State::DESCENDING, now);
+                    //out.log = "已经对准,暂时不下降";
+                    enter_time_ = now;                       //对准成功,但不下降,只是重置计时器,让对准窗口重新计时
                 }
                 else if (el > cfg.align_timeout)
                 {
-                    out.result = MissionResult::FAILED;
-                    out.error = true;
+                    //out.result = MissionResult::FAILED;
+                    //out.error = true;
                     out.log = "对准超时,误差仍大于 0.1m";
                 }
             }
@@ -113,6 +116,55 @@ MissionOutput MissionStateMachine::tick(bool detected, double dist, double now, 
                     out.error = true;
                     out.log = "升高后仍未捕获标记,失败";
                 }
+            }
+            break;
+        case State::DESCENDING:
+            if(alt < cfg.land_alt)
+            {
+                set(State::HOLD, now);
+                out.servo = true;
+                out.log = "到达保持高度,开始稳定跟踪";
+            }
+            else if(!detected)
+            {
+                if(now - last_detected_time_ > cfg.lost_timeout)
+                {
+                    out.result = MissionResult::DONE;
+                    out.error = true;
+                    out.log = "下降中丢失,就地落地";
+                }
+            }
+            else if(el > cfg.descent_timeout)
+            {
+                out.result = MissionResult::DONE;
+                out.error = true;
+                out.log = "下降超时,就地落地";
+            }
+            else
+            {
+                out.descend = true;
+                out.servo = true;
+            }
+            break;
+        case State::HOLD:
+            if(el > cfg.hold_duration)
+            {
+                out.result = MissionResult::DONE;
+                out.servo = true;
+                out.log = "低空跟踪稳定,降落";
+            }
+            else if(!detected)
+            {
+                if(now - last_detected_time_ > cfg.lost_timeout)
+                {
+                    out.result = MissionResult::DONE;
+                    out.error = true;
+                    out.log = "低空跟踪丢失,就地落地";
+                }
+            }
+            else
+            {
+                out.servo = true;
             }
             break;
         case State::LANDING:

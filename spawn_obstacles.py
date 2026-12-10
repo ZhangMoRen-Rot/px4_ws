@@ -2,7 +2,7 @@ import rclpy
 from rclpy.node import Node
 from gazebo_msgs.srv import SpawnEntity, DeleteEntity, GetEntityState
 
-def box_sdf(name, size=1.0):
+def box_sdf(name, size=3.0):
     return f'''<?xml version="1.0"?>
 <sdf version="1.6">
   <model name="{name}">
@@ -36,13 +36,15 @@ class P: pass
 p = P(); p.x = 1.01; p.y = 0.98; p.z = 0.83
 print('无人机位置(按 spawn 参数): x=%.2f y=%.2f z=%.2f' % (p.x, p.y, p.z))
 
-# 3. 在无人机周围 2~3m 处放 1m 立方体
+# 3. 在无人机四周 3m 处放 3m 立方体，围成一个"房间"
+#    箱面离起飞点正好 3m：雷达量程 6m，留一倍余量，四面都能扫到。
+#    高度 0~3m：地面静止时雷达在 0.93m，起飞 2m 时在 2.1m，两种都扫得到。
 s = node.create_client(SpawnEntity, '/spawn_entity')
 s.wait_for_service(timeout_sec=5.0)
-targets = [('wall_e', p.x+3.0, p.y, 0.5),
-           ('wall_n', p.x, p.y+3.0, 0.5),
-           ('wall_w', p.x-2.0, p.y, 0.5),
-           ('wall_s', p.x, p.y-2.5, 0.5)]
+targets = [('wall_e', p.x+4.5, p.y,     1.5),
+           ('wall_n', p.x,     p.y+4.5, 1.5),
+           ('wall_w', p.x-4.5, p.y,     1.5),
+           ('wall_s', p.x,     p.y-4.5, 1.5)]
 for name, x, y, z in targets:
     req = SpawnEntity.Request()
     req.name = name; req.xml = box_sdf(name); req.reference_frame = 'world'

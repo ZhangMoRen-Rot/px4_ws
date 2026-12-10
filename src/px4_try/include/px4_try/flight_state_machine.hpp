@@ -32,6 +32,14 @@ public:
     FlightOutput tick(const FlightInput& in);
     FlightState state() const { return state_; }
     double enter_time() const { return enter_time_; }   // 节点层做超时告警用
+    // 数据断流恢复后调用:把当前状态的超时预算从此刻重算。
+    // 状态机的超时都是 (now - enter_time_) 算的。断流那几秒如果留在 enter_time_ 里,
+    // 恢复后会一次性跳表——比如爬升的 20s 预算凭空少掉一半,可能误触发"爬升超时,直接降落"。
+    // 断流期间飞机本来就不受控,这段时间不该算进状态机的账,所以把起点挪到恢复时刻。
+    void rebase(double now) { enter_time_ = now; }
+    // 节点层在里程计长时间断流时强制切降落用。这时候已经没有位置反馈,
+    // 继续任务没有意义,唯一的选择是让飞机落地。
+    void force_land(double now) { enter(FlightState::LAND, now); }
 
 private:
     void enter(FlightState s, double now);

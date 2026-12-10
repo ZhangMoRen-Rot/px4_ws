@@ -13,12 +13,17 @@
       <uri>model://asphalt_plane</uri>
     </include>
 
-    <!-- 平放的 ArUco 降落板：0.5x0.5m，板中心 (0.6, 0.4)
+    <!-- 平放的 ArUco 降落板：0.5x0.5m
+         位置用于验证 4a 升高重试。起飞点 (1.01, 0.98)，板中心偏 +y 1.85m。
+         相机 60°x46.8°，沿 y 半宽 0.577h，板半宽 0.25m：
+           3.0m 半宽 1.73m，板外缘 2.10m 出界 -> 搜不到
+           3.5m 半宽 2.02m，仍出界     -> 搜不到
+           4.0m 半宽 2.31m，完整可见   -> 第 2 次重试捕获
          asphalt_plane 顶面在 z=0.05，所以抬到 0.06 避免共面闪烁 -->
     <include>
       <uri>model://aruco_pad</uri>
       <name>aruco_pad</name>
-      <pose>0.6 0.4 0.06 0 0 0</pose>
+      <pose>1.01 2.83 0.06 0 0 0</pose>
     </include>
 
     <physics name='default_physics' default='0' type='ode'>
@@ -42,5 +47,27 @@
       <real_time_update_rate>250</real_time_update_rate>
       <magnetic_field>6.0e-6 2.3e-5 -4.2e-5</magnetic_field>
     </physics>
+
+    <!-- ===== 时间源 =====
+         /clock 由 gazebo_ros_init 发布。PX4 的 sitl_run.sh 在 ROS2 下会用
+         `gzserver $world -s libgazebo_ros_init.so -s libgazebo_ros_factory.so`
+         加载它,但那是"命令行加载",不是世界文件的一部分。
+         问题:某个节点如果比 gzserver 的插件初始化更早启动,或者
+         -s 参数因为环境变量 ROS_VERSION 未设置而被跳过(sitl_run.sh:55-59 的
+         条件判断),/clock 就不存在,此时所有设置了 use_sim_time:=True 的节点
+         会一直拿到时钟初始值(1.0),于是它们发布的 TF 时间戳全部无效。
+
+         这里在 world 文件里显式写一遍,确保无论 -s 参数有没有生效,
+         gzserver 都会加载这个插件。/clock 是幂等的,重复加载不会出错。 -->
+    <plugin name="gazebo_ros_init" filename="libgazebo_ros_init.so"/>
+
+    <!-- Gazebo 状态服务: 提供 /gazebo/set_entity_state 和 model_states
+         动态目标实验需要周期性改降落板位姿(move_pad.py) -->
+    <plugin name="gazebo_ros_state" filename="libgazebo_ros_state.so">
+      <ros>
+        <namespace>/gazebo</namespace>
+      </ros>
+      <update_rate>30.0</update_rate>
+    </plugin>
   </world>
 </sdf>

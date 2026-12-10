@@ -56,7 +56,15 @@ FlightOutput FlightStateMachine::tick(const FlightInput& in)
             }
             break;
         case FlightState::TAKEOFF:
-            if (in.pos_z < in.ground_z - in.target_altitude + 0.1)
+            if(!in.offboard)                                   //爬升途中掉出 offboard,不能盲爬到 20s 超时
+            {
+                enter(FlightState::LAND, in.now);
+                out.error = true;
+                out.log = "爬升途中 px4 退出 offboard,任务终止";
+                out.end_mission = true;
+                out.mission_log = "offboard丢失,中止任务";
+            }
+            else if (in.pos_z < in.ground_z - in.target_altitude + 0.1)
             {
                 enter(FlightState::MISSION, in.now);
                 out.log = "已爬升至指定高度,开始任务";
@@ -71,7 +79,15 @@ FlightOutput FlightStateMachine::tick(const FlightInput& in)
             }
             break;
         case FlightState::MISSION:
-            if (in.mission_done || in.mission_failed)
+            if(!in.offboard)                                   //px4 自己掉出了 offboard
+            {
+                enter(FlightState::LAND, in.now);
+                out.error = true;
+                out.log = "px4已经退出offboard,任务终止";
+                out.end_mission = true;
+                out.mission_log = "offboard丢失,中止任务";
+            }
+            else if(in.mission_done || in.mission_failed)
             {
                 enter(FlightState::LAND, in.now);
                 out.log = "开始降落";
