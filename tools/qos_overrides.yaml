@@ -1,0 +1,42 @@
+# rosbag2 QoS 覆盖: PX4 的 /fmu/* 是 best_effort, rosbag2 默认 reliable 订阅收不到
+/fmu/out/vehicle_odometry:
+  reliability: best_effort
+  durability: volatile
+  history: keep_last
+  depth: 10
+
+/fmu/out/vehicle_status:
+  reliability: best_effort
+  durability: volatile
+  history: keep_last
+  depth: 10
+
+/fmu/out/vehicle_attitude:
+  reliability: best_effort
+  durability: volatile
+  history: keep_last
+  depth: 10
+
+/fmu/out/vehicle_local_position:
+  reliability: best_effort
+  durability: volatile
+  history: keep_last
+  depth: 10
+
+/fmu/in/trajectory_setpoint:
+  reliability: best_effort
+  durability: volatile
+  history: keep_last
+  depth: 10
+
+/fmu/in/offboard_control_mode:
+  reliability: best_effort
+  durability: volatile
+  history: keep_last
+  depth: 10
+
+/tf_static:
+  reliability: reliable
+  durability: transient_local
+  history: keep_last
+  depth: 100
