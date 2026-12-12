@@ -101,16 +101,24 @@ tmux new-session -d -s "$SESSION" -n gazebo -c "$BUILD" \
 tmux new-window -t "$SESSION" -n agent \
     "$AGENT udp4 -p 8888"
 
-# 空闲窗口：source 好环境，直接能敲命令
-tmux new-window -t "$SESSION" -n shell \
+tmux new-window -t "$SESSION" -n win1 \
+    "source /opt/ros/foxy/setup.bash; source $WS/install/setup.bash; bash"
+
+tmux new-window -t "$SESSION" -n win2 \
+    "source /opt/ros/foxy/setup.bash; source $WS/install/setup.bash; bash"
+
+tmux new-window -t "$SESSION" -n win3 \
+    "source /opt/ros/foxy/setup.bash; source $WS/install/setup.bash; bash"
+
+tmux new-window -t "$SESSION" -n win4 \
     "source /opt/ros/foxy/setup.bash; source $WS/install/setup.bash; bash"
 
 tmux select-window -t "$SESSION:gazebo"
 
 if [ -n "$HEADLESS_ENV" ]; then
-    echo "已启动（无 GUI）：gazebo / agent / shell"
+    echo "已启动（无 GUI）：gazebo / agent / win1-4"
 else
-    echo "已启动：gazebo / agent / shell（GUI 在 gazebo 窗口里，就绪后约 3 秒出现）"
+    echo "已启动：gazebo / agent / win1-4（GUI 在 gazebo 窗口里，就绪后约 3 秒出现）"
 fi
 echo "接入： tmux attach -t $SESSION"
 echo "关闭： ~/px4_ws/stop_sim.sh"
