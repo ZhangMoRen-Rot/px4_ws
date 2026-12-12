@@ -38,26 +38,59 @@ Target VisionServo::step(const Pose2D& odom, const Offset& marker, const Offset2
             // (1mm 抖动 / 1ms = 1 m/s)。实测出现过 ±4 m/s 的错误速度。
             if(dt > 0.02 && dt < 0.5)
             {
-                const double raw_vx = (wx_ - pret_mw_x_) / dt;
-                const double raw_vy = (wy_ - pret_mw_y_) / dt;
-
                 // 跳变闸门:两样本间位移超过「合理速度 × dt」太多,说明丢帧或世界坐标跳变,
-                // 这一拍不做差分,沿用上一拍的速度。
+                // 这一拍不做更新,沿用上一拍的状态。
                 //
-                // 注意它限制的是**位移**而不是速度。dt 变大时阈值同步放宽
-                // (dt=200ms 时阈值 12cm),所以「长 dt + 大位移」这种情况它拦不住。
-                // 实测(1210_1858):放行 96.7%、拦截 3.3%;而原始差分里有 22% 的帧
-                // 速度超过 0.45m/s。也就是说它主要防的是单帧野值,不是速度异常,
-                // 真正的速度兜底靠下面的 kMaxVel 限幅。
+                // 判据统一用**帧间位移**,不用 α-β 的预测残差。
+                // 原因:残差的 std ≈ √2·σ_pos,实测 σ_pos≈4cm 时残差 std 已达 5.7cm,
+                // 与阈值(6cm@dt=68ms)同量级,会误拦近一半的帧(仿真:4cm 噪声下拦 56%),
+                // α-β 就退化成"几乎不更新"。帧间位移只有 ~1cm,不会误触发。
                 const double jump = std::hypot(wx_ - pret_mw_x_, wy_ - pret_mw_y_);
                 const double jump_limit = 0.45 * dt + 0.03;
 
-                if(jump < jump_limit)
+                if(kUseAlphaBeta)
                 {
-                    vx_f_ = kAlpha * raw_vx + (1.0 - kAlpha) * vx_f_;
-                    vy_f_ = kAlpha * raw_vy + (1.0 - kAlpha) * vy_f_;
+                    // ---- α-β 滤波:predict -> 闸门 -> update ----
+                    const double ppx = fx_ + vx_f_ * dt;   // predict
+                    const double ppy = fy_ + vy_f_ * dt;
+
+                    if(jump < jump_limit)
+                    {
+                        const double rx = wx_ - ppx;        // 残差
+                        const double ry = wy_ - ppy;
+                        fx_ = ppx + kAbAlpha * rx;          // update
+                        fy_ = ppy + kAbAlpha * ry;
+                        vx_f_ += kAbBeta * rx / dt;
+                        vy_f_ += kAbBeta * ry / dt;
+                    }
+                    else
+                    {
+                        // 闸门拦截:位置必须重置到测量值,不能用漂移的预测值。
+                        // 这是 α-β 最容易写错的地方——若保留 ppx/ppy,下一拍又从
+                        // 错误位置继续预测,残差越滚越大,会永久卡死在闸门里。
+                        // (实测踩过:1140 帧被拦 1098 帧,速度几乎不更新。)
+                        fx_ = wx_;
+                        fy_ = wy_;
+                    }
+                }
+                else
+                {
+                    // ---- 一阶低通(旧实现) ----
+                    if(jump < jump_limit)
+                    {
+                        const double raw_vx = (wx_ - pret_mw_x_) / dt;
+                        const double raw_vy = (wy_ - pret_mw_y_) / dt;
+                        vx_f_ = kAlpha * raw_vx + (1.0 - kAlpha) * vx_f_;
+                        vy_f_ = kAlpha * raw_vy + (1.0 - kAlpha) * vy_f_;
+                    }
                 }
             }
+        }
+        else if(kUseAlphaBeta)
+        {
+            // 第一帧:用测量值初始化 α-β 的位置状态
+            fx_ = wx_;
+            fy_ = wy_;
         }
         pret_mw_x_ = wx_;
         pret_mw_y_ = wy_;

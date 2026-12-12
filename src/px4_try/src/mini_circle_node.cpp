@@ -329,8 +329,14 @@ void MiniCircleNode::marker_get()                        //对aruco_pose_传递�
     }
     geometry_msgs::msg::PoseStamped marker_in_world;
     try{
-        tf_buffer_->transform(aruco_pose_, marker_in_world, "world", tf2::durationFromSec(0.1));
-        // world 是 ENU(x东 y北 z天),而 VisionServo 与 odom 都在 NED(x北 y东 z地)。
+        // 必须查 local_origin 而不是 world。
+        //   world        = Gazebo 世界原点
+        //   local_origin = PX4 起飞点原点(与 odom.position 同一个系)
+        // 而 marker_wx_/wy_ 要和 odom_.position 相减,两者必须同系。
+        // 曾经查 world 导致目标与机体差一个 (1.01, 0.98) 的固定偏移,
+        // 跟踪误差从 15.7cm 恶化到 127.9cm(2026-12-10 实测)。
+        tf_buffer_->transform(aruco_pose_, marker_in_world, "local_origin", tf2::durationFromSec(0.1));
+        // local_origin 是 ENU(x东 y北 z天),而 VisionServo 与 odom 都在 NED(x北 y东 z地)。
         // 在这里一次性换成 NED,调用处不再做 {wy, wx} 这种容易搞混的交换。
         marker_wx_ = marker_in_world.pose.position.y;   // NED x = ENU y
         marker_wy_ = marker_in_world.pose.position.x;   // NED y = ENU x
@@ -352,13 +358,14 @@ void MiniCircleNode::report_landing_error()
     }
     geometry_msgs::msg::TransformStamped t;
     try{
-        t = tf_buffer_->lookupTransform("world", "base_link", tf2::TimePointZero);
+        // 同样用 local_origin:marker_wx_/wy_ 是在这个系下存的,机体位置也必须同系。
+        t = tf_buffer_->lookupTransform("local_origin", "base_link", tf2::TimePointZero);
     }catch (const tf2::TransformException &ex)
     {
         RCLCPP_WARN(get_logger(), "落点校验:TF 查询失败:%s",ex.what());
         return;
     }
-    // lookupTransform 给的是 world(ENU),而 marker_wx_/marker_wy_ 已统一存成 NED,
+    // lookupTransform 给的是 local_origin(ENU),而 marker_wx_/marker_wy_ 已统一存成 NED,
     // 比较前把机体位置也换成 NED,避免拿两套坐标相减。
     const double uav_n = t.transform.translation.y;   // NED x = ENU y
     const double uav_e = t.transform.translation.x;   // NED y = ENU x

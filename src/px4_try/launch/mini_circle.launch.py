@@ -46,7 +46,6 @@ def generate_launch_description():
     )
     odom_lost_land_timeout = LaunchConfiguration('odom_lost_land_timeout')
 
-    # 是否启动 RViz。默认开,用 rviz:=false 可以关掉(比如纯录包时省资源)
     rviz_arg = DeclareLaunchArgument(
         "rviz",
         default_value='true',
@@ -65,7 +64,7 @@ def generate_launch_description():
         Node(
             package="tf2_ros",
             executable="static_transform_publisher",
-            arguments=['0', '0', '0', '0', '0', '0', 'world', 'local_origin'],
+            arguments=['1.01', '0.98', '0.04', '0', '0', '0', 'world', 'local_origin'],
         ),
 
         Node(
