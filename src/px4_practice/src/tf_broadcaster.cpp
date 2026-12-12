@@ -37,23 +37,10 @@ class TfBroadcaster : public rclcpp::Node
         auto &p = msg->position;
         auto &q = msg->q;  // [w, x, y, z]，姿态为 FRD 相对 NED
 
-        // ---- 位置：NED -> ENU ----
-        // 等价于官方 NED_ENU_REFLECTION_XY * (NED_ENU_REFLECTION_Z * vec)
-        // 即交换 x/y、翻转 z。
         e = p[1];
         n = p[0];
         u = -p[2];
 
-        // ---- 姿态：FRD/NED -> FLU/ENU ----
-        // 严格按 PX4 官方 px4_ros_com::frame_transforms::px4_to_ros_orientation()：
-        //   q_ros = NED_ENU_Q ⊗ q_px4 ⊗ AIRCRAFT_BASELINK_Q
-        // 其中
-        //   NED_ENU_Q          = (w=0, x=√2/2, y=√2/2, z=0)   绕 Z 转 π/2 再绕 X 转 π
-        //   AIRCRAFT_BASELINK_Q= (w=0, x=1,     y=0,     z=0)   绕 X 转 π，即 FRD -> FLU
-        // 展开后得到下面四式（已用 13540 帧真实 odom 与官方实现比对，误差 2e-16）。
-        //
-        // 原实现只提取 yaw、把 roll/pitch 硬置 0，等于假设机体永远水平；
-        // 机体倾斜时会让下游（相机系 -> world 的 TF 变换）产生 h·tan(倾角) 的水平偏差。
         const double sq2h = std::sqrt(2.0) / 2.0;
 
         // 日志：同时打印倾角，便于确认 roll/pitch 已进入 TF

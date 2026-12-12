@@ -37,7 +37,7 @@ public:
     // 线性外推点落在圆外,且切向前领 15.0cm、径向朝外 4.2cm,
     // 加起来目标点离停机坪 15.6cm,比 arrive_dist(10cm) 还大。
     static constexpr double kPredictTime = 0;
-    static constexpr double kAlpha = 0.4;        //速度低通系数 
+    static constexpr double kAlpha = 0.25;        //速度低通系数 
     // 速度估计的硬上限(m/s)。停机坪真实速度恒为 0.15 m/s,
     // 任何超过这个值的估计都必然是差分错误,不能传给飞控。
     static constexpr double kMaxVel = 0.5;
