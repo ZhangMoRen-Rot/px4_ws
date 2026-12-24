@@ -34,7 +34,8 @@ void VisionServo::kf_init(double zx, double zy)
     const double r2 = kKfRStd * kKfRStd;
     kf_P_[0][0] = r2;
     kf_P_[1][1] = r2;
-    for(int i = 2; i < kN; ++i) kf_P_[i][i] = kKfInitP;
+    kf_P_[2][2] = kKfInitVelP;  kf_P_[3][3] = kKfInitVelP;
+    kf_P_[4][4] = kKfInitAccP;  kf_P_[5][5] = kKfInitAccP;
 
     kf_reject_streak_ = 0;
     kf_initialized_ = true;
@@ -268,6 +269,10 @@ Target VisionServo::step(const Pose2D& odom, const Offset& marker, const Offset2
 
         // 硬限幅放在滤波之后:即使前面闸门漏掉异常,也不会把危险值传出去。
         // 注意这里只限幅输出，不把限幅值写回 KF 状态；KF 内部预测仍用原始状态。
+        // 加速度硬限幅: 启动瞬间 KF 初值方差大,加速度可能冲到 1 m/s^2;
+        // 真实圆周向心仅约 0.05~0.1 m/s^2,限幅后仍足够跟踪,但能防止前馈尖峰.
+        ax_f_ = std::min(std::max(ax_f_, -kMaxAcc), kMaxAcc);
+        ay_f_ = std::min(std::max(ay_f_, -kMaxAcc), kMaxAcc);
         vx_f_ = std::min(std::max(vx_f_, -kMaxVel), kMaxVel);
         vy_f_ = std::min(std::max(vy_f_, -kMaxVel), kMaxVel);
     }

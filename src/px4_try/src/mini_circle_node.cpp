@@ -238,13 +238,36 @@ void MiniCircleNode::tick()
             const bool new_sample = (detection_seq_ != last_servo_seq_ );
             last_servo_seq_ = detection_seq_;
             const auto t = servo_.step(pose2d(), {marker_dx_, marker_dy_}, {marker_wx_, marker_wy_}, marker_stamp,now_sec, new_sample, ground_z_, target_altitude_);
-            tx_ = t.tx; ty_ = t.ty; tz_ = t.tz; t_vx_ = t.t_vx; t_vy_ = t.t_vy;
-            t_ax_ = t.t_ax; t_ay_ = t.t_ay;
+            if (!servo_started_)
+            {
+                servo_started_ = true;
+                servo_start_time_ = now_sec;
+                servo_start_x_ = odom_.position[0];
+                servo_start_y_ = odom_.position[1];
+                // 启动时先明确保持当前机头朝向,避免 yaw=NAN 期间发生不必要偏转
+                target_yaw_ = pose2d().yaw;
+                has_target_yaw_ = true;
+            }
+            const double el = now_sec - servo_start_time_;
+            // 启动 1s 平滑: 位置从当前机体位置平滑过渡到视觉目标,同时前馈速度/加速度
+            // 从 0 逐渐放开. 用 smoothstep 保证起点斜率为 0,且 1s 后完全等于原输出.
+            double s = 1.0;
+            if (el < 1.0)
+            {
+                const double u = std::max(0.0, std::min(1.0, el / 1.0));
+                s = u * u * (3.0 - 2.0 * u);
+            }
+            tx_ = servo_start_x_ + (t.tx - servo_start_x_) * s;
+            ty_ = servo_start_y_ + (t.ty - servo_start_y_) * s;
+            tz_ = t.tz;
+            t_vx_ = t.t_vx * s; t_vy_ = t.t_vy * s;
+            t_ax_ = t.t_ax * s; t_ay_ = t.t_ay * s;
             // 偏航目标:差速小车前进方向 = 目标速度方向 = 板 +x 方向.
             // 让机头跟着它转,下视相机(+0.108m 前向偏移)才能始终对准板前部 fractal.
             // 用 KF 滤波后的 t_vx_/t_vy_(NED),低速时保持上一次角度,避免 atan2 被噪声带飞.
+            // 启动后前 0.8s 不更新偏航目标,等 KF 速度和加速度从初始尖峰收敛.
             const double t_speed = std::hypot(t_vx_, t_vy_);
-            if (marker_detected_ && t_speed > 0.05)
+            if (el > 1.0 && marker_detected_ && t_speed > 0.05)
             {
                 const double yaw_raw = std::atan2(t_vy_, t_vx_);
                 if (!has_target_yaw_)

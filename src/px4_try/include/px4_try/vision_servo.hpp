@@ -59,7 +59,8 @@ public:
     static constexpr double kKfRStd = 0.02;       // 位置测量噪声标准差(m)
     static constexpr double kKfGate = 9.21;       // 新息 NIS 门限
     static constexpr int kKfRecover = 3;          // 连续拒绝达到此次数后重初始化
-    static constexpr double kKfInitP = 1.0;       // 初始速度/加速度方差
+    static constexpr double kKfInitVelP = 0.02;   // 初始速度方差 (std≈0.14 m/s)
+    static constexpr double kKfInitAccP = 0.0025; // 初始加速度方差 (std≈0.05 m/s^2)
 
     // 前馈加速度相位超前时间(s)。KF 的加速度估计仍落后真实向心加速度约 0.7s；
     // 对圆周/转向运动，用 |a|/|v| 估计转向角速度，并按 cross(v,a) 的符号把加速度向量
@@ -72,6 +73,7 @@ public:
     // 速度估计的硬上限(m/s)。停机坪真实速度恒为 0.15 m/s,
     // 任何超过这个值的估计都必然是差分错误,不能传给飞控。
     static constexpr double kMaxVel = 0.5;
+    static constexpr double kMaxAcc = 0.30;   // 启动/异常加速度前馈硬限幅 m/s^2
     // marker 参数仅保留给「当前误差」语义;世界坐标以 marker_world 为准。
     Target step(const Pose2D& odom, const Offset& marker, const Offset2D& marker_world,
                 double marker_stamp, double now, bool new_sample, double ground_z, double alt);

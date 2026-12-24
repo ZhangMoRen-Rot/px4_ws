@@ -85,6 +85,9 @@ private:
     double target_yaw_ = 0.0;                                                                   // 期望偏航角(NED, 机头跟小车速度方向)
     double target_yawspeed_ = 0.0;                                                              // 期望偏航角速度前馈(NED z, rad/s)
     bool has_target_yaw_ = false;                                                               // 是否已经开始输出偏航目标
+    bool servo_started_ = false;                                                                // 本次任务是否已进入伺服
+    double servo_start_time_ = 0.0;                                                             // 首次进入伺服的时刻
+    double servo_start_x_ = 0.0, servo_start_y_ = 0.0;                                           // 启动平滑的起始水平位置
     uint32_t detection_seq_ = 0;                                                                // 检测频率
     uint32_t last_servo_seq_ = 0;                                                               //上一次喂给servo的序列号
 
