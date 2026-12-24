@@ -43,7 +43,8 @@ class MovePad(Node):
         self.declare_parameter('speed', 0.15)       # m/s, 线速度
         self.declare_parameter('rate', 20.0)        # 更新频率 Hz
         self.declare_parameter('cmd_topic', '/cmd_vel')
-        self.declare_parameter('stop_on_land', True)
+        # 默认关闭：PX4 LAND 时小车继续绕圈；需要时可 -p stop_on_land:=true 开启
+        self.declare_parameter('stop_on_land', False)
 
         self.mode = str(self.get_parameter('mode').value).lower()
         self.cx = float(self.get_parameter('center_x').value)
