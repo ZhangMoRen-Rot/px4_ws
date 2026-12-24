@@ -7,6 +7,12 @@ void MissionStateMachine::set(State s, double now)
     state_ = s;
     enter_time_ = now;
     aligning_ = false;
+    if (s == State::REACQUIRE)
+    {
+        reacquire_count_ = 0;
+        last_reacquire_sample_ = 0;
+        reacquire_climbed_ = false;
+    }
 }
 double MissionStateMachine::median_dist() const
 {
@@ -19,7 +25,7 @@ double MissionStateMachine::median_dist() const
     return z;
 }
 
-MissionOutput MissionStateMachine::tick(bool detected, double dist, double alt, double now, uint32_t sample_id, bool alt_reached, bool contact, const MissionConfig& cfg)
+MissionOutput MissionStateMachine::tick(bool detected, double dist, double alt, double now, uint32_t sample_id, bool alt_reached, bool contact, double last_seen_dist, const MissionConfig& cfg)
 {
     MissionOutput out;
     if(state_ == State::RESEARCH && alt_reached && !reached_edge_) enter_time_ = now;  //上升沿触发
@@ -55,8 +61,12 @@ MissionOutput MissionStateMachine::tick(bool detected, double dist, double alt, 
         case State::TRACKING:
             if (!detected)
             {
-                set(State::LOST, now);
-                out.log = "标记丢失";
+                aligning_ = false;
+                if (now - last_detected_time_ > cfg.lost_hold_time)
+                {
+                    set(State::REACQUIRE, now);
+                    out.log = "追踪中丢失,保持高度等待重捕";
+                }
             }
             else                                              //设定中值滤波来提高无人机降落的稳定性,避免因为单帧误差过大而导致无人机频繁升高/下降
             {
@@ -111,6 +121,65 @@ MissionOutput MissionStateMachine::tick(bool detected, double dist, double alt, 
                 out.log = "丢失超过 3 秒,放弃对准";
             }
             break;
+        case State::REACQUIRE:
+            if (detected)
+            {
+                if (sample_id != last_reacquire_sample_)
+                {
+                    last_reacquire_sample_ = sample_id;
+                    ++reacquire_count_;
+                }
+                if (reacquire_count_ >= cfg.reacquire_confirm_frames)
+                {
+                    // 重捕成功:清掉旧中值滤波样本,回 TRACKING 重新对准;
+                    // 节点收到 reset_filter 后会重置 KF 并做 1s 平滑接入.
+                    has_sample_ = false;
+                    dist_n_ = 0;
+                    dist_idx_ = 0;
+                    aligning_ = false;
+                    set(State::TRACKING, now);
+                    out.servo = true;
+                    out.reset_filter = true;
+                    out.log = "重新捕获标记,重置滤波器并平滑接入";
+                }
+                break;
+            }
+            reacquire_count_ = 0;
+            if (!reacquire_climbed_)
+            {
+                if (now - last_detected_time_ > cfg.lost_retry_timeout)
+                {
+                    if (alt < cfg.retry_alt - 0.05)
+                    {
+                        reacquire_climbed_ = true;
+                        out.climb_to_safe = true;
+                        enter_time_ = now;
+                        out.log = "重捕超时,爬升到安全高度继续搜索";
+                    }
+                    else
+                    {
+                        out.result = MissionResult::DONE;
+                        out.error = true;
+                        out.log = "重捕超时,转安全降落";
+                    }
+                }
+            }
+            else
+            {
+                if (alt_reached && (now - enter_time_) > cfg.lost_retry_timeout)
+                {
+                    out.result = MissionResult::DONE;
+                    out.error = true;
+                    out.log = "重新捕获失败,转安全降落";
+                }
+                else if (now - enter_time_ > cfg.lost_retry_timeout + 5.0)
+                {
+                    out.result = MissionResult::DONE;
+                    out.error = true;
+                    out.log = "爬升重捕超时,转安全降落";
+                }
+            }
+            break;
         case State::RESEARCH:
             if(detected)
             {
@@ -134,6 +203,15 @@ MissionOutput MissionStateMachine::tick(bool detected, double dist, double alt, 
             }
             break;
         case State::DESCENDING:
+            if (!detected)
+            {
+                if (now - last_detected_time_ > cfg.lost_hold_time)
+                {
+                    set(State::REACQUIRE, now);
+                    out.log = "下降中丢失,暂停下降等待重捕";
+                }
+                break;
+            }
             // 实际高度有少量稳态误差,允许到 land_alt 上方 5cm 就认为到位;
             // 节点层同时把目标高度钳在 land_alt,不会继续往下压。
             if(alt <= cfg.land_alt + 0.05)
@@ -141,15 +219,6 @@ MissionOutput MissionStateMachine::tick(bool detected, double dist, double alt, 
                 set(State::HOLD, now);
                 out.servo = true;
                 out.log = "到达可见高度,保持低空跟踪";
-            }
-            else if(!detected)
-            {
-                if(now - last_detected_time_ > cfg.lost_timeout)
-                {
-                    out.result = MissionResult::DONE;
-                    out.error = true;
-                    out.log = "下降中丢失,就地落地";
-                }
             }
             else if(el > cfg.descent_timeout)
             {
@@ -164,24 +233,24 @@ MissionOutput MissionStateMachine::tick(bool detected, double dist, double alt, 
             }
             break;
         case State::HOLD:
+            if (!detected)
+            {
+                if (now - last_detected_time_ > cfg.lost_hold_time)
+                {
+                    set(State::REACQUIRE, now);
+                    out.log = "低空跟踪丢失,保持高度等待重捕";
+                }
+                break;
+            }
             // 先低空稳定保持一小段时间;到点且水平误差仍在阈值内才进入末段下降。
             // 这样末段下降前确认视觉稳定,而不是一进入 HOLD 就急着往板面压。
             if(cfg.final_descent && cfg.hold_duration > 0.0 && el > cfg.hold_duration &&
-               detected && median_dist() < cfg.arrive_dist)
+               median_dist() < cfg.arrive_dist)
             {
                 set(State::FINAL_DESCENT, now);
                 out.descend = true;
                 out.servo = true;
                 out.log = "低空跟踪稳定,开始末段下降";
-            }
-            else if(!detected)
-            {
-                if(now - last_detected_time_ > cfg.lost_timeout)
-                {
-                    out.result = MissionResult::DONE;
-                    out.error = true;
-                    out.log = "低空跟踪丢失,就地落地";
-                }
             }
             else
             {
@@ -207,15 +276,20 @@ MissionOutput MissionStateMachine::tick(bool detected, double dist, double alt, 
             {
                 if(now - last_detected_time_ > cfg.final_lost_timeout)
                 {
-                    out.result = MissionResult::DONE;
-                    out.error = true;
-                    out.log = "末段丢失视觉,就地转 PX4 LAND";
+                    if(last_seen_dist > 0.0 && last_seen_dist < cfg.close_land_dist)
+                    {
+                        out.result = MissionResult::DONE;
+                        out.log = "末段丢失视觉且已接近板面,转 PX4 LAND";
+                    }
+                    else
+                    {
+                        set(State::REACQUIRE, now);
+                        reacquire_climbed_ = true;
+                        out.climb_to_safe = true;
+                        out.log = "末段丢失视觉且距离较远,爬升重捕";
+                    }
                 }
-                else
-                {
-                    // 短时丢帧:保持最后目标水平位置,继续慢速下降
-                    out.descend = true;
-                }
+                // 短时丢帧:保持最后目标水平位置和高度,不继续下降
             }
             else if(el > cfg.final_descent_timeout)
             {

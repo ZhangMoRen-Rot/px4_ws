@@ -77,6 +77,9 @@ public:
     // marker 参数仅保留给「当前误差」语义;世界坐标以 marker_world 为准。
     Target step(const Pose2D& odom, const Offset& marker, const Offset2D& marker_world,
                 double marker_stamp, double now, bool new_sample, double ground_z, double alt);
+    // 丢失重捕后调用: 下次样本重新初始化 KF,避免用旧状态外推
+    void reset() { has_prev_ = false; kf_initialized_ = false; kf_reject_streak_ = 0;
+                   vx_f_ = 0.0; vy_f_ = 0.0; ax_f_ = 0.0; ay_f_ = 0.0; }
 private:
     void kf_init(double zx, double zy);
     void kf_update(double zx, double zy, double dt);

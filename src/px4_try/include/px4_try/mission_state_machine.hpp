@@ -11,7 +11,9 @@ struct MissionOutput {
     const char* log = nullptr;     // 状态切换/错误提示,由节点层打印
     bool error = false;            // log 按 ERROR 级打印
     bool raise = false;            // 本拍是否需要升高,由节点层决定升高高度
-    bool descend = false;          // 本拍是否需要下降,由节点层决定下降高度  
+    bool descend = false;          // 本拍是否需要下降,由节点层决定下降高度
+    bool climb_to_safe = false;    // 本拍是否需要爬到安全重捕高度
+    bool reset_filter = false;     // 重捕成功,节点应重置滤波器并平滑接入
 };
 struct MissionConfig{
     double search_timeout = 5.0;    //每个高度的搜索窗口,超时则升高重试;重试用完仍没找到则任务失败
@@ -31,25 +33,30 @@ struct MissionConfig{
     double touchdown_alt = 0.20;   // 末段降到这个高度(m,相对起飞地面)交给 PX4 LAND 触地
     double final_lost_timeout = 0.5;   // 末段丢失视觉后继续盲降的容忍时间(s)
     double final_descent_timeout = 15.0; // 末段下降兜底超时(s)
+    double lost_hold_time = 0.5;       // 短时丢帧冻结等待时间(s)
+    double lost_retry_timeout = 3.0;   // 丢失超过此时间后进入爬升/安全兜底(s)
+    double close_land_dist = 0.4;      // 末段最后视觉距离小于此值才允许就近转LAND(m)
+    int reacquire_confirm_frames = 3;  // 重捕需要连续确认的帧数
+    double retry_alt = 2.0;            // 重捕安全高度(m,相对起飞地面)
 };
 // SEARCHING --搜索超时--> RESEARCH(升高) --到位--> 在 RESEARCH 里重新计满窗口
 // TRACKING <-> LOST;DONE / FAILED 由本状态机返回
 // LANDING 由外部(飞行状态机)切入,本状态机不再推进
 class MissionStateMachine {
 public:
-    enum class State { SEARCHING, TRACKING, DESCENDING, HOLD, FINAL_DESCENT, RESEARCH, LOST, LANDING};
+    enum class State { SEARCHING, TRACKING, DESCENDING, HOLD, FINAL_DESCENT, REACQUIRE, RESEARCH, LOST, LANDING};
 
     // 输入:本拍是否检测到标记、到标记的水平距离(m)、离地高度(m),当前时间(秒)、
     //      检测序号、是否已到达目标高度(由节点层算好传入)
     MissionOutput tick(bool detected, double dist, double alt, double now,
-        uint32_t sample_id, bool alt_reached, bool contact, const MissionConfig& cfg);
+        uint32_t sample_id, bool alt_reached, bool contact, double last_seen_dist, const MissionConfig& cfg);
 
     // 外部强制切状态(飞行状态机开始/结束任务时用)
     void set(State s, double now);
     // 数据断流恢复后调用:当前观察窗口从此刻重算,断流时长不计入超时预算。
     // 没有这一步的话,断流 6 秒恢复后 el 直接跳 6 秒,搜索窗口(5s)会立刻
     // 判成"搜索超时"去升高,而那段时间画面根本没在推进,纯属误判。
-    void rebase(double now) { enter_time_ = now; aligning_ = false; }
+    void rebase(double now) { enter_time_ = now; aligning_ = false; reacquire_count_ = 0; }
     State state() const { return state_; };
 
 private:
@@ -65,7 +72,10 @@ private:
     bool aligning_ = false;                     //是否正在累计稳定对准时间
     int try_count_ = 0;                         //已升高次数,只在 SEARCHING / RESEARCH 的超时分支递增
     bool reached_edge_ = false;                 //上一拍是否已到位,用于检测上升沿
-    double last_detected_time_ = 0.0;           //最后一次检测到标记的时刻                
+    double last_detected_time_ = 0.0;           //最后一次检测到标记的时刻
+    int reacquire_count_ = 0;                   //重捕连续确认计数
+    uint32_t last_reacquire_sample_ = 0;        //重捕计数对应的检测序号
+    bool reacquire_climbed_ = false;            //本次重捕是否已经请求爬升
 };
 
 } // namespace px4_try

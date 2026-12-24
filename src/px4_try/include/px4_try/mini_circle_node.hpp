@@ -77,7 +77,8 @@ private:
     bool has_marker_ = false, landing_reported_ = false;
     double handoff_error_m_ = -1.0;                                                             // 转 PX4 LAND 时的水平误差,用于落点校验
     bool handoff_captured_ = false;
-    double land_close_time_ = -1.0;                                                             // LAND 前/过程中最近一次看到板在近距离(<0.20m)的时刻
+    double land_close_time_ = -1.0;
+    double last_marker_dist_ = 1e9;                                                            // 最近一次视觉看到板的三维距离(m),用于末段近距判断                                                             // LAND 前/过程中最近一次看到板在近距离(<0.20m)的时刻
     double marker_stale_timeout_ = 0.5;                                                         // 标记超过这么久没新消息就认为丢失
     double odom_stale_timeout_ = 0.5;                                                           // 里程计断流阈值(s),超过就冻结任务决策(见 tick 里的看门狗)
     double odom_lost_land_timeout_ = 3.0;                                                       // 断流超过这么久就放弃等待,强制降落

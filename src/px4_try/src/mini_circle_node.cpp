@@ -66,6 +66,8 @@ MiniCircleNode::MiniCircleNode() : Node("mini_circle")
     aruco_sub_ = create_subscription<PoseStamped>(
         "/aruco/pose", qos, [this](const PoseStamped::SharedPtr msg) {
             aruco_pose_ = *msg;
+            const auto &pp = msg->pose.position;
+            last_marker_dist_ = std::sqrt(pp.x * pp.x + pp.y * pp.y + pp.z * pp.z);
             last_marker_time_ = now();                                                     //上一次获得标志信息的时间
             ++detection_seq_;                                                              // 更新获得标志的个数
         });
@@ -105,6 +107,16 @@ MiniCircleNode::MiniCircleNode() : Node("mini_circle")
     mission_cfg_.final_lost_timeout = this->get_parameter("final_lost_timeout").as_double();
     declare_parameter("final_descent_timeout", mission_cfg_.final_descent_timeout);
     mission_cfg_.final_descent_timeout = this->get_parameter("final_descent_timeout").as_double();
+    declare_parameter("lost_hold_time", mission_cfg_.lost_hold_time);
+    mission_cfg_.lost_hold_time = this->get_parameter("lost_hold_time").as_double();
+    declare_parameter("lost_retry_timeout", mission_cfg_.lost_retry_timeout);
+    mission_cfg_.lost_retry_timeout = this->get_parameter("lost_retry_timeout").as_double();
+    declare_parameter("close_land_dist", mission_cfg_.close_land_dist);
+    mission_cfg_.close_land_dist = this->get_parameter("close_land_dist").as_double();
+    declare_parameter("reacquire_confirm_frames", mission_cfg_.reacquire_confirm_frames);
+    mission_cfg_.reacquire_confirm_frames = static_cast<int>(this->get_parameter("reacquire_confirm_frames").as_int());
+    declare_parameter("retry_alt", mission_cfg_.retry_alt);
+    mission_cfg_.retry_alt = this->get_parameter("retry_alt").as_double();
     declare_parameter("marker_stale_timeout", marker_stale_timeout_);
     marker_stale_timeout_ = this->get_parameter("marker_stale_timeout").as_double();
     // 里程计连续这么多秒没有新消息就判定断流。默认 0.5s 的取法:
@@ -206,11 +218,9 @@ void MiniCircleNode::tick()
         marker_get();                                               // 更新标记偏移与新鲜度
         const double dist = std::hypot(marker_dx_, marker_dy_);     // 计算水平误差
         // 记录近距离看到板的时刻: 用于 LAND 阶段 PX4 land_detected 迟迟不触发时的主动上锁兜底.
-        if (marker_detected_)
+        if (marker_detected_ && last_marker_dist_ < mission_cfg_.close_land_dist)
         {
-            const auto &pp = aruco_pose_.pose.position;
-            const double marker_range = std::sqrt(pp.x * pp.x + pp.y * pp.y + pp.z * pp.z);
-            if (marker_range < 0.20) land_close_time_ = now_sec;
+            land_close_time_ = now_sec;
         }
 
         if(std::fabs(odom_.position[2] - (ground_z_ - target_altitude_)) < 0.15) alt_reached_ = true; //用以判断高度是否达到
@@ -221,7 +231,7 @@ void MiniCircleNode::tick()
         }
         const bool contact = has_land_detected_ &&
             (land_detected_.ground_contact || land_detected_.maybe_landed || land_detected_.landed);
-        const auto mo = msm_.tick(marker_detected_, dist, alt, now_sec, detection_seq_, alt_reached_, contact, mission_cfg_);
+        const auto mo = msm_.tick(marker_detected_, dist, alt, now_sec, detection_seq_, alt_reached_, contact, last_marker_dist_, mission_cfg_);
         if(!marker_detected_) //上一个tick没有检测到标记,则清零伺服输出,避免用过期数据外推
         {
             t_vx_ = 0.0;
@@ -234,6 +244,14 @@ void MiniCircleNode::tick()
             if (mo.error) RCLCPP_ERROR(get_logger(), "%s", mo.log);
             else RCLCPP_INFO(get_logger(), "   [MISSION] %s", mo.log);
         }
+        if(mo.climb_to_safe)
+        {
+            if(target_altitude_ < mission_cfg_.retry_alt)
+            {
+                target_altitude_ = mission_cfg_.retry_alt;
+                RCLCPP_INFO(get_logger(), "重捕: 目标高度提升到安全高度 %.2f m", target_altitude_);
+            }
+        }
         if(mo.raise)
         {
             target_altitude_ += mission_cfg_.retry_height;  //每次升高
@@ -242,6 +260,14 @@ void MiniCircleNode::tick()
         }
         else if (mo.servo)
         {
+            if (mo.reset_filter)
+            {
+                servo_.reset();
+                servo_started_ = false;
+                has_target_yaw_ = false;
+                target_yawspeed_ = 0.0;
+                RCLCPP_INFO(get_logger(), "重捕成功: 重置滤波器并平滑接入");
+            }
             const bool new_sample = (detection_seq_ != last_servo_seq_ );
             last_servo_seq_ = detection_seq_;
             const auto t = servo_.step(pose2d(), {marker_dx_, marker_dy_}, {marker_wx_, marker_wy_}, marker_stamp,now_sec, new_sample, ground_z_, target_altitude_);

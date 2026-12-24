@@ -87,6 +87,36 @@ def generate_launch_description():
         description="末段下降超时(s)"
     )
     final_descent_timeout = LaunchConfiguration('final_descent_timeout')
+    lost_hold_time_arg = DeclareLaunchArgument(
+        "lost_hold_time",
+        default_value='0.5',
+        description="短时丢帧冻结等待时间(s)"
+    )
+    lost_hold_time = LaunchConfiguration('lost_hold_time')
+    lost_retry_timeout_arg = DeclareLaunchArgument(
+        "lost_retry_timeout",
+        default_value='3.0',
+        description="丢失超过此时间后爬升/安全兜底(s)"
+    )
+    lost_retry_timeout = LaunchConfiguration('lost_retry_timeout')
+    close_land_dist_arg = DeclareLaunchArgument(
+        "close_land_dist",
+        default_value='0.4',
+        description="末段最后视觉距离小于此值才允许就近转LAND(m)"
+    )
+    close_land_dist = LaunchConfiguration('close_land_dist')
+    reacquire_confirm_frames_arg = DeclareLaunchArgument(
+        "reacquire_confirm_frames",
+        default_value='3',
+        description="重捕需要连续确认的帧数"
+    )
+    reacquire_confirm_frames = LaunchConfiguration('reacquire_confirm_frames')
+    retry_alt_arg = DeclareLaunchArgument(
+        "retry_alt",
+        default_value='2.0',
+        description="重捕安全高度(m,相对起飞地面)"
+    )
+    retry_alt = LaunchConfiguration('retry_alt')
     marker_stale_timeout_arg = DeclareLaunchArgument(
         "marker_stale_timeout",
         default_value='0.5',
@@ -126,6 +156,11 @@ def generate_launch_description():
         touchdown_alt_arg,
         final_lost_timeout_arg,
         final_descent_timeout_arg,
+        lost_hold_time_arg,
+        lost_retry_timeout_arg,
+        close_land_dist_arg,
+        reacquire_confirm_frames_arg,
+        retry_alt_arg,
         marker_stale_timeout_arg,
         odom_stale_timeout_arg,
         odom_lost_land_timeout_arg,
@@ -183,6 +218,11 @@ def generate_launch_description():
                 "touchdown_alt": ParameterValue(touchdown_alt, value_type=float),
                 "final_lost_timeout": ParameterValue(final_lost_timeout, value_type=float),
                 "final_descent_timeout": ParameterValue(final_descent_timeout, value_type=float),
+                "lost_hold_time": ParameterValue(lost_hold_time, value_type=float),
+                "lost_retry_timeout": ParameterValue(lost_retry_timeout, value_type=float),
+                "close_land_dist": ParameterValue(close_land_dist, value_type=float),
+                "reacquire_confirm_frames": ParameterValue(reacquire_confirm_frames, value_type=int),
+                "retry_alt": ParameterValue(retry_alt, value_type=float),
                 "marker_stale_timeout": ParameterValue(marker_stale_timeout, value_type=float),
                 "odom_stale_timeout": ParameterValue(odom_stale_timeout, value_type=float),
                 "odom_lost_land_timeout": ParameterValue(odom_lost_land_timeout, value_type=float),
