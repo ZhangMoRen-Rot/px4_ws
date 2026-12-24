@@ -84,9 +84,16 @@ private:
     double odom_lost_land_timeout_ = 3.0;                                                       // 断流超过这么久就放弃等待,强制降落
     bool odom_lost_ = false;                                                                    // 当前是否处于断流中;只用于"恢复的第一拍"做一次 rebase
     double target_altitude_ = 3.0;                                                              // 目标高度
-    double target_yaw_ = 0.0;                                                                   // 期望偏航角(NED, 机头跟小车速度方向)
+    double target_yaw_ = 0.0;                                                                   // 期望偏航角(NED, 优先跟板 +x 姿态)
     double target_yawspeed_ = 0.0;                                                              // 期望偏航角速度前馈(NED z, rad/s)
     bool has_target_yaw_ = false;                                                               // 是否已经开始输出偏航目标
+    bool board_yaw_valid_ = false;                                                              // 当前帧板姿态是否可信(法向接近竖直)
+    double board_yaw_ned_ = 0.0;                                                                // 板 +x 方向换算到 NED 的偏航角
+    double board_yaw_rate_ = 0.0;                                                               // 板偏航角速度(低通), 作为 yawspeed 前馈
+    double board_yaw_prev_ = 0.0;                                                               // 上一帧板偏航角, 用于差分
+    double board_yaw_prev_stamp_ = 0.0;                                                         // 上一帧板偏航角对应时间戳
+    bool has_board_yaw_prev_ = false;
+    double last_board_yaw_time_ = -1.0;                                                         // 最近一次板姿态可信的时刻
     bool servo_started_ = false;                                                                // 本次任务是否已进入伺服
     double servo_start_time_ = 0.0;                                                             // 首次进入伺服的时刻
     double servo_start_x_ = 0.0, servo_start_y_ = 0.0;                                           // 启动平滑的起始水平位置

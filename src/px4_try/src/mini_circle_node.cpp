@@ -266,6 +266,9 @@ void MiniCircleNode::tick()
                 servo_started_ = false;
                 has_target_yaw_ = false;
                 target_yawspeed_ = 0.0;
+                has_board_yaw_prev_ = false;
+                board_yaw_rate_ = 0.0;
+                last_board_yaw_time_ = -1.0;
                 RCLCPP_INFO(get_logger(), "重捕成功: 重置滤波器并平滑接入");
             }
             const bool new_sample = (detection_seq_ != last_servo_seq_ );
@@ -295,31 +298,61 @@ void MiniCircleNode::tick()
             tz_ = t.tz;
             t_vx_ = t.t_vx * s; t_vy_ = t.t_vy * s;
             t_ax_ = t.t_ax * s; t_ay_ = t.t_ay * s;
-            // 偏航目标:差速小车前进方向 = 目标速度方向 = 板 +x 方向.
-            // 让机头跟着它转,下视相机(+0.108m 前向偏移)才能始终对准板前部 fractal.
-            // 用 KF 滤波后的 t_vx_/t_vy_(NED),低速时保持上一次角度,避免 atan2 被噪声带飞.
-            // 启动后前 0.8s 不更新偏航目标,等 KF 速度和加速度从初始尖峰收敛.
+            // 偏航目标: 优先直接取板 +x 姿态(板固定在小车上, +x 就是车头方向).
+            // 板姿态来自多 marker 联合 PnP, 高空/启动阶段比 atan2(KF 速度)稳定得多.
+            // 板姿态短时不可信时保持上一目标; 长时间不可信才退回速度方向.
             const double t_speed = std::hypot(t_vx_, t_vy_);
-            if (el > 1.0 && marker_detected_ && t_speed > 0.05)
+            const bool board_ok = marker_detected_ && board_yaw_valid_;
+            if (board_ok)
             {
+                last_board_yaw_time_ = now_sec;
+                if (!has_target_yaw_)
+                {
+                    // 第一帧从当前机头朝向开始平滑过渡,避免直接跳到目标造成阶跃
+                    target_yaw_ = pose2d().yaw;
+                    has_target_yaw_ = true;
+                }
+                // 对板偏航角做轻量低通, 并限制最大转动速率, 启动时不会猛甩
+                const double alpha = 1.0 - std::exp(-dt / 0.12);
+                double dyaw = alpha * wrapPi(board_yaw_ned_ - target_yaw_);
+                const double max_dyaw = 1.0 * dt;
+                dyaw = std::max(-max_dyaw, std::min(max_dyaw, dyaw));
+                target_yaw_ = wrapPi(target_yaw_ + dyaw);
+
+                // yawspeed 前馈直接取板偏航角速度(已低通), 不再依赖 KF 的 v×a
+                const double beta = 1.0 - std::exp(-dt / 0.20);
+                target_yawspeed_ += beta * (board_yaw_rate_ - target_yawspeed_);
+
+                RCLCPP_INFO_THROTTLE(get_logger(), *get_clock(), 1000,
+                    "偏航跟随(板姿态): cmd=%.1f° actual=%.1f° err=%.1f° yawrate=%.3f",
+                    target_yaw_ * 180.0 / M_PI, pose2d().yaw * 180.0 / M_PI,
+                    wrapPi(target_yaw_ - pose2d().yaw) * 180.0 / M_PI, target_yawspeed_);
+            }
+            else if (marker_detected_ && has_target_yaw_ && last_board_yaw_time_ > 0.0 &&
+                     (now_sec - last_board_yaw_time_) < 0.5)
+            {
+                // 板姿态短时不可信(法向倾斜/单帧野值): 保持当前目标, 只把前馈衰减
+                const double beta = 1.0 - std::exp(-dt / 0.25);
+                target_yawspeed_ += beta * (0.0 - target_yawspeed_);
+            }
+            else if (el > 1.0 && marker_detected_ && t_speed > 0.05)
+            {
+                // 兜底: 板姿态持续不可用时, 才退回 KF 速度方向
                 const double yaw_raw = std::atan2(t_vy_, t_vx_);
                 if (!has_target_yaw_)
                 {
-                    // 第一帧从当前机头朝向开始平滑过渡,避免直接跳到 atan2 造成阶跃
                     target_yaw_ = pose2d().yaw;
                     has_target_yaw_ = true;
                 }
                 const double alpha = 1.0 - std::exp(-dt / 0.3);
                 target_yaw_ = wrapPi(target_yaw_ + alpha * wrapPi(yaw_raw - target_yaw_));
-                // 偏航角速度前馈: 对目标速度方向求导, NED 下逆时针绕圈为负.
-                // omega = (vx*ay - vy*ax) / |v|^2, 低通后给 PX4 yawspeed.
                 const double v2 = t_vx_ * t_vx_ + t_vy_ * t_vy_;
                 double omega_raw = (t_vx_ * t_ay_ - t_vy_ * t_ax_) / v2;
                 omega_raw = std::max(-1.0, std::min(1.0, omega_raw));
                 const double beta = 1.0 - std::exp(-dt / 0.25);
                 target_yawspeed_ += beta * (omega_raw - target_yawspeed_);
                 RCLCPP_INFO_THROTTLE(get_logger(), *get_clock(), 1000,
-                    "偏航跟随: cmd=%.1f° actual=%.1f° err=%.1f° speed=%.2f yawrate=%.3f",
+                    "偏航跟随(速度兜底): cmd=%.1f° actual=%.1f° err=%.1f° speed=%.2f yawrate=%.3f",
                     target_yaw_ * 180.0 / M_PI, pose2d().yaw * 180.0 / M_PI,
                     wrapPi(target_yaw_ - pose2d().yaw) * 180.0 / M_PI, t_speed, target_yawspeed_);
             }
@@ -478,6 +511,7 @@ bool MiniCircleNode::odom_fresh() const                 //里程计是否还在�
 
 void MiniCircleNode::marker_get()                        //对aruco_pose_传递来的数据进行TF转换,和处理,来得到我需要的偏移量
 {
+    board_yaw_valid_ = false;
     if(aruco_pose_.header.frame_id.empty()) return;      // 还没收到过标记
     if((now() - last_marker_time_).seconds() > marker_stale_timeout_)      // 超过 0.5 秒没新消息,认为丢失
     {
@@ -509,6 +543,52 @@ void MiniCircleNode::marker_get()                        //对aruco_pose_传递�
         // 在这里一次性换成 NED,调用处不再做 {wy, wx} 这种容易搞混的交换。
         marker_wx_ = marker_in_world.pose.position.y;   // NED x = ENU y
         marker_wy_ = marker_in_world.pose.position.x;   // NED y = ENU x
+        // 板子固定在小车上, 板 +x 方向就是小车车头方向.
+        // 相比 atan2(KF 速度), 直接取板姿态在早期更稳, 不受速度估计噪声影响.
+        const auto &q = marker_in_world.pose.orientation;
+        const double qn = std::sqrt(q.x*q.x + q.y*q.y + q.z*q.z + q.w*q.w);
+        if (std::isfinite(qn) && qn > 1e-9)
+        {
+            const double qx = q.x / qn, qy = q.y / qn, qz = q.z / qn, qw = q.w / qn;
+            const double xx = qx*qx, yy = qy*qy, zz = qz*qz;
+            const double xy = qx*qy, zw = qz*qw;
+            // 旋转矩阵第一列 = 板 +x 轴在 local_origin(ENU) 下的方向
+            const double x_axis_x = 1.0 - 2.0 * (yy + zz);
+            const double x_axis_y = 2.0 * (xy + zw);
+            // 旋转矩阵第三列 z 分量 = 板法向在 ENU 下的 z 分量; 倾斜/平面歧义时剔除
+            const double normal_z = 1.0 - 2.0 * (xx + yy);
+            if (std::isfinite(x_axis_x) && std::isfinite(x_axis_y) &&
+                std::isfinite(normal_z) && normal_z > 0.85)
+            {
+                const double yaw_enu = std::atan2(x_axis_y, x_axis_x);
+                const double yaw_ned = wrapPi(M_PI_2 - yaw_enu);
+                board_yaw_ned_ = yaw_ned;
+                board_yaw_valid_ = true;
+
+                const double stamp = rclcpp::Time(aruco_pose_.header.stamp).seconds();
+                if (has_board_yaw_prev_ && stamp > board_yaw_prev_stamp_ + 1e-6)
+                {
+                    const double dt_b = stamp - board_yaw_prev_stamp_;
+                    if (dt_b > 0.02 && dt_b < 0.5)
+                    {
+                        double omega_raw = wrapPi(yaw_ned - board_yaw_prev_) / dt_b;
+                        omega_raw = std::max(-1.5, std::min(1.5, omega_raw));
+                        const double beta = 1.0 - std::exp(-dt_b / 0.25);
+                        board_yaw_rate_ += beta * (omega_raw - board_yaw_rate_);
+                    }
+                    else if (dt_b >= 0.5)
+                    {
+                        board_yaw_rate_ = 0.0;
+                    }
+                }
+                if (!has_board_yaw_prev_ || stamp != board_yaw_prev_stamp_)
+                {
+                    board_yaw_prev_ = yaw_ned;
+                    board_yaw_prev_stamp_ = stamp;
+                    has_board_yaw_prev_ = true;
+                }
+            }
+        }
         has_marker_ = true;
         marker_stamp = rclcpp::Time(aruco_pose_.header.stamp).seconds();
     }catch (const tf2::TransformException &ex)
