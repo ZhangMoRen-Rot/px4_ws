@@ -4,6 +4,16 @@
 
 无人机通过下视相机识别移动小车顶部的 ArUco 停机坪，完成目标跟踪、偏航跟随、分段下降和触地上锁。当前版本已在仿真中完成不同初始相位、速度和半径的重复降落验证。
 
+## 文档导航
+
+- [docs/quickstart.md](docs/quickstart.md)：从零恢复环境、编译、运行、预期日志
+- [docs/architecture.md](docs/architecture.md)：数据流、TF/坐标约定、话题、KF、状态机、安全策略
+- [docs/tuning.md](docs/tuning.md)：完整参数表、调参顺序、历史实验结论
+- [docs/analysis.md](docs/analysis.md)：bag 内容、指标定义、分析脚本、10 次重复实验
+- [docs/troubleshooting.md](docs/troubleshooting.md)：常见故障与踩坑记录
+- [docs/handover.md](docs/handover.md)：项目交接、关键决策、已知限制与后续路线
+- [reference/px4/README.md](reference/px4/README.md)：自定义 PX4 机型/下视相机模型/IMU 噪声补丁的恢复方法
+
 ## 当前能力
 
 - 下视相机检测固定在小车顶部的混合多尺度 ArUco 停机坪
@@ -52,7 +62,10 @@ px4_ws/
 ├── assets/
 │   ├── aruco_pad/                 # 停机坪模型、混合多尺度贴图与板布局
 │   ├── turtlebot3_waffle_aruco/   # 官方 TurtleBot3 Waffle + 车顶固定停机坪
+│   ├── asphalt_plane/             # 地面模型
 │   └── install_models.sh          # 安装/校验 Gazebo 模型
+├── docs/                          # 快速上手、架构、调参、分析、排障、交接文档
+├── reference/px4/                 # 自定义 PX4 机型、下视相机模型、iris 补丁副本
 ├── src/
 │   ├── px4_msgs/                  # PX4 ROS 2 消息
 │   ├── px4_practice/              # tf_broadcaster 和早期练习代码
@@ -70,7 +83,8 @@ px4_ws/
 ├── tools/
 │   ├── move_pad.py                # 发布 /cmd_vel 驱动小车绕圈
 │   ├── record.sh                  # 录制 ROS bag
-│   └── replay_abg.py              # 离线回放/分析
+│   ├── replay_abg.py              # 离线回放/分析
+│   └── analysis/                  # bag 分析、启动平滑检查、重复实验、丢失测试
 ├── run_sim.sh                     # 一键启动 PX4 + Gazebo + DDS
 └── stop_sim.sh                    # 停止仿真
 ```
@@ -87,6 +101,8 @@ px4_ws/
 - OpenCV 4.2（含 `cv::aruco`）
 - `ros-foxy-turtlebot3-gazebo`、`ros-foxy-turtlebot3-description`
 - Python 3、`rclpy`、`tf2_ros`、`gazebo_msgs`、`px4_msgs`
+
+> 除了 ROS 工作区，当前环境还依赖自定义 PX4 机型 `1014_gazebo-classic_iris_downcam`、Gazebo 下视相机模型 `down_cam` / `iris_downcam`，以及 `~/.gazebo/models/iris` 的 IMU 噪声补丁。这些文件的副本在 `reference/px4/`，从零恢复步骤见 [docs/quickstart.md](docs/quickstart.md)。
 
 脚本中默认使用以下路径：
 
@@ -295,6 +311,31 @@ assets/aruco_pad/materials/textures/aruco_marker_hybrid.png
 - 速度最大值中位约 `0.16 m/s`
 - 加速度最大值中位约 `0.04 m/s²`
 
+## 数据分析
+
+录包在 `bags/`（不纳入 git）。常用离线分析：
+
+```bash
+cd ~/px4_ws
+source /opt/ros/foxy/setup.bash
+source install/setup.bash
+
+BAG=$(ls -dt ~/px4_ws/bags/* | head -1)
+python3 tools/analysis/read_bag.py "$BAG"
+python3 tools/analysis/analyze_yaw3.py "$BAG"
+python3 tools/analysis/analyze_startup.py "$BAG"
+python3 tools/analysis/yaw_pose_check.py "$BAG"
+```
+
+自动重复 10 组实验：
+
+```bash
+python3 tools/analysis/repeat_yawpose_runs.py 0 5
+python3 tools/analysis/repeat_yawpose_runs.py 5 10
+```
+
+完整指标定义、脚本说明和结果表见 [docs/analysis.md](docs/analysis.md)。
+
 ## 已知限制
 
 1. **目前只验证了仿真环境**，尚未做真实无人机/真实相机/真实移动平台实验。
@@ -313,10 +354,11 @@ assets/aruco_pad/materials/textures/aruco_marker_hybrid.png
 - 真机相机标定、时间同步、PnP 噪声评估
 - 真机安全上锁条件与故障保护
 - 参数外置与更完整的日志/可视化工具
-- 开源 README、许可证和第三方依赖声明整理
+- 根目录 LICENSE 与第三方依赖声明整理
 
 ## 第三方组件
 
 - `src/px4_try/third_party/aruco2/`：来自 `rmsalinas/aruco2`，Apache-2.0，详见该目录下 `LICENSE` 与 `NOTICE.md`
 - `assets/turtlebot3_waffle_aruco/`：基于官方 TurtleBot3 Waffle 模型修改，增加车顶固定停机坪
+- `assets/asphalt_plane/`：Gazebo 模型数据库的沥青地面模型（Thomas Koletschka）
 - `px4_msgs`：PX4 ROS 2 消息定义

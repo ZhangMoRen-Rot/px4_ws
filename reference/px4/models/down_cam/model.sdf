@@ -1,0 +1,61 @@
+<?xml version="1.0"?>
+<sdf version="1.6">
+  <model name="down_cam">
+    <pose>0 0 0 0 0 0</pose>
+    <link name="link">
+      <inertial>
+        <mass>0.015</mass>
+        <inertia>
+          <ixx>4.15e-6</ixx><ixy>0</ixy><ixz>0</ixz>
+          <iyy>2.407e-6</iyy><iyz>0</iyz><izz>2.407e-6</izz>
+        </inertia>
+      </inertial>
+      <visual name="visual">
+        <geometry><box><size>0.01 0.01 0.01</size></box></geometry>
+      </visual>
+      <sensor name="down_camera" type="camera">
+        <camera name="__default__">
+          <!-- 水平 FOV 1.1334 rad = 64.94 度。
+               对标亚博 IMX219 摄像头(对角 FOV 77 度)。
+               4:3 传感器按 4:3:5 分解:
+                 tan(D/2)=0.7954 -> H=2*atan(0.8*0.7954)=64.94 deg
+                                 -> V=2*atan(0.6*0.7954)=51.03 deg
+               对应焦距 f = 320/tan(H/2) = 502.87 px (640x480) -->
+          <horizontal_fov>1.133437</horizontal_fov>
+          <image>
+            <width>640</width>
+            <height>480</height>
+          </image>
+          <clip>
+            <near>0.05</near>
+            <far>50</far>
+          </clip>
+        </camera>
+        <always_on>1</always_on>
+        <update_rate>15</update_rate>
+        <visualize>0</visualize>
+        <plugin name="down_camera_plugin" filename="libgazebo_ros_camera.so">
+          <robotNamespace></robotNamespace>
+          <alwaysOn>true</alwaysOn>
+          <imageTopicName>image_raw</imageTopicName>
+          <cameraInfoTopicName>camera_info</cameraInfoTopicName>
+          <updateRate>15.0</updateRate>
+          <cameraName>down_cam</cameraName>
+          <frame_name>camera_down_link</frame_name>
+          <CxPrime>320.5</CxPrime>
+          <Cx>320.5</Cx>
+          <Cy>240.5</Cy>
+          <hackBaseline>0</hackBaseline>
+          <focalLength>502.869</focalLength>
+          <distortionK1>0.0</distortionK1>
+          <distortionK2>0.0</distortionK2>
+          <distortionK3>0.0</distortionK3>
+          <distortionT1>0.0</distortionT1>
+          <distortionT2>0.0</distortionT2>
+        </plugin>
+      </sensor>
+      <self_collide>0</self_collide>
+      <kinematic>0</kinematic>
+    </link>
+  </model>
+</sdf>

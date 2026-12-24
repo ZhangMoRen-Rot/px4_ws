@@ -1,0 +1,21 @@
+--- a/iris.sdf
++++ b/iris.sdf
+@@ -569,13 +569,13 @@
+       <linkName>/imu_link</linkName>
+       <imuTopic>/imu</imuTopic>
+       <gyroscopeNoiseDensity>0.00018665</gyroscopeNoiseDensity>
+-      <gyroscopeRandomWalk>3.8785e-05</gyroscopeRandomWalk>
++      <gyroscopeRandomWalk>0.0</gyroscopeRandomWalk>
+       <gyroscopeBiasCorrelationTime>1000.0</gyroscopeBiasCorrelationTime>
+-      <gyroscopeTurnOnBiasSigma>0.0087</gyroscopeTurnOnBiasSigma>
++      <gyroscopeTurnOnBiasSigma>0.0</gyroscopeTurnOnBiasSigma>
+       <accelerometerNoiseDensity>0.00186</accelerometerNoiseDensity>
+-      <accelerometerRandomWalk>0.006</accelerometerRandomWalk>
++      <accelerometerRandomWalk>0.0</accelerometerRandomWalk>
+       <accelerometerBiasCorrelationTime>300.0</accelerometerBiasCorrelationTime>
+-      <accelerometerTurnOnBiasSigma>0.196</accelerometerTurnOnBiasSigma>
++      <accelerometerTurnOnBiasSigma>0.0</accelerometerTurnOnBiasSigma>
+     </plugin>
+   </model>
+ </sdf>
+\ 文件尾没有换行符

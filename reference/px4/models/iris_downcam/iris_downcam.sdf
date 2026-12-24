@@ -1,0 +1,21 @@
+<?xml version="1.0" ?>
+<sdf version='1.5'>
+  <model name='iris_downcam'>
+
+    <include>
+      <uri>model://iris</uri>
+    </include>
+
+    <!-- 下视相机:绕 Y 轴 +90 度,把原本朝前的 +X 光轴转成朝下的 -Z。
+         位置沿用 PX4 自己的下视深度相机(0.108 0 -0.01)。 -->
+    <include>
+      <uri>model://down_cam</uri>
+      <pose>0.108 0 -0.01 0 1.5708 0</pose>
+    </include>
+    <joint name="down_cam_joint" type="fixed">
+      <child>down_cam::link</child>
+      <parent>iris::base_link</parent>
+    </joint>
+
+  </model>
+</sdf>

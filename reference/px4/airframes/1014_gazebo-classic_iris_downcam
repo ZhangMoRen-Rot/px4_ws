@@ -1,0 +1,47 @@
+#!/bin/sh
+#
+# @name 3DR Iris Quadrotor SITL (down cam)
+#
+# @type Quadrotor Wide
+#
+
+. ${R}etc/init.d/rc.mc_defaults
+
+
+param set-default CA_AIRFRAME 0
+
+param set-default CA_ROTOR_COUNT 4
+param set-default CA_ROTOR0_PX 0.1515
+param set-default CA_ROTOR0_PY 0.245
+param set-default CA_ROTOR0_KM 0.05
+param set-default CA_ROTOR1_PX -0.1515
+param set-default CA_ROTOR1_PY -0.1875
+param set-default CA_ROTOR1_KM 0.05
+param set-default CA_ROTOR2_PX 0.1515
+param set-default CA_ROTOR2_PY -0.245
+param set-default CA_ROTOR2_KM -0.05
+param set-default CA_ROTOR3_PX -0.1515
+param set-default CA_ROTOR3_PY 0.1875
+param set-default CA_ROTOR3_KM -0.05
+
+param set-default PWM_MAIN_FUNC1 101
+param set-default PWM_MAIN_FUNC2 102
+param set-default PWM_MAIN_FUNC3 103
+param set-default PWM_MAIN_FUNC4 104
+
+param set-default LPE_FUSION 242
+
+# 仿真磁偏角对齐（2026-12-17 修正，备份见 ~/px4_ws/backup_20261217_ekf_fix）：
+# Gazebo Classic 磁力计插件用 WMM2018 在默认 home(47.3977508, 8.5456074) 算出磁偏角 2.5637°，
+# 而 PX4 地理查表在同一位置是 3.2287°（另有 0.665° 航向偏差）。
+# EKF2_DECL_TYPE=0: 只用 EKF2_MAG_DECL 参数，不用地理查表、不在 disarm 时回写；
+# EKF2_MAG_DECL=2.5637: 与 Gazebo 仿真磁场对齐。
+param set EKF2_DECL_TYPE 0
+param set EKF2_MAG_DECL 2.5637
+
+# 清除旧的加速度计校准偏移（2026-12-17 第二步修正）：
+# 之前残留的 CAL_ACC0_XOFF/YOFF/ZOFF 会让 EKF 误判约 0.42° 俯仰倾斜，
+# 再经磁倾角放大成约 0.8° 航向误差；仿真 IMU 已去掉上电偏置，这里清零即可。
+param set CAL_ACC0_XOFF 0
+param set CAL_ACC0_YOFF 0
+param set CAL_ACC0_ZOFF 0
