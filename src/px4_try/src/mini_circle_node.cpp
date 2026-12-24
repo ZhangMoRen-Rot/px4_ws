@@ -205,6 +205,13 @@ void MiniCircleNode::tick()
     {
         marker_get();                                               // 更新标记偏移与新鲜度
         const double dist = std::hypot(marker_dx_, marker_dy_);     // 计算水平误差
+        // 记录近距离看到板的时刻: 用于 LAND 阶段 PX4 land_detected 迟迟不触发时的主动上锁兜底.
+        if (marker_detected_)
+        {
+            const auto &pp = aruco_pose_.pose.position;
+            const double marker_range = std::sqrt(pp.x * pp.x + pp.y * pp.y + pp.z * pp.z);
+            if (marker_range < 0.20) land_close_time_ = now_sec;
+        }
 
         if(std::fabs(odom_.position[2] - (ground_z_ - target_altitude_)) < 0.15) alt_reached_ = true; //用以判断高度是否达到
         else alt_reached_ = false;
@@ -397,6 +404,19 @@ void MiniCircleNode::tick()
                 last_disarm_sec_ = now_sec;
                 send_arm(false);
                 RCLCPP_INFO(get_logger(), "着陆检测 landed,发送上锁指令");
+            }
+            // PX4 land_detector 依赖 odom 速度; 在移动/接触板时仿真里 odom 可能发散,
+            // 即使物理已压在板上 landed 也不触发. 若 LAND 前/中近距离看到过板,
+            // 且转 LAND 已超过 3.5s 仍 armed, 主动 disarm 兜底(避免无限等待).
+            if (status_.arming_state == VehicleStatus::ARMING_STATE_ARMED &&
+                land_close_time_ > 0.0 &&
+                now_sec - fsm_.enter_time() > 3.5 &&
+                now_sec - land_close_time_ > 2.0 &&
+                now_sec - last_disarm_sec_ > 1.0)
+            {
+                send_arm(false);
+                last_disarm_sec_ = now_sec;
+                RCLCPP_WARN(get_logger(), "近距视觉确认后 3.5s 未收到 landed,主动上锁兜底");
             }
             if (now_sec - fsm_.enter_time() > 30.0)
                 RCLCPP_WARN_THROTTLE(get_logger(), *get_clock(), 5000, "降落超时,继续等待(不退出)");

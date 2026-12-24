@@ -27,6 +27,8 @@ from rclpy.node import Node
 from geometry_msgs.msg import Pose, Twist
 from gazebo_msgs.msg import EntityState
 from gazebo_msgs.srv import SetEntityState
+from px4_msgs.msg import VehicleStatus
+from rclpy.qos import qos_profile_sensor_data
 
 
 class MovePad(Node):
@@ -41,6 +43,7 @@ class MovePad(Node):
         self.declare_parameter('speed', 0.15)       # m/s, 线速度
         self.declare_parameter('rate', 20.0)        # 更新频率 Hz
         self.declare_parameter('cmd_topic', '/cmd_vel')
+        self.declare_parameter('stop_on_land', True)
 
         self.mode = str(self.get_parameter('mode').value).lower()
         self.cx = float(self.get_parameter('center_x').value)
@@ -56,9 +59,13 @@ class MovePad(Node):
             2.0 * math.pi / self.omega if abs(self.omega) > 1e-9 else float('inf')
         )
 
+        self.landed_stop = False
         if self.mode == 'cart':
             self.pub = self.create_publisher(Twist, topic, 10)
             self.timer = self.create_timer(1.0 / rate, self.tick_cart)
+            if bool(self.get_parameter('stop_on_land').value):
+                self.create_subscription(VehicleStatus, '/fmu/out/vehicle_status',
+                                         self.on_vehicle_status, qos_profile_sensor_data)
             self.get_logger().info(
                 f'驱动 turtlebot3_waffle（带固定 ArUco 板）: 发布 {topic}, '
                 f'v={self.speed:.3f} m/s, R={self.r:.3f} m, '
@@ -76,10 +83,16 @@ class MovePad(Node):
         else:
             raise ValueError(f'未知 mode: {self.mode!r}，应为 cart 或 pad')
 
+    def on_vehicle_status(self, msg):
+        if msg.nav_state == VehicleStatus.NAVIGATION_STATE_AUTO_LAND and not self.landed_stop:
+            self.landed_stop = True
+            self.get_logger().info('检测到 PX4 AUTO_LAND,停止小车,等待无人机触地/上锁')
+
     def tick_cart(self):
         msg = Twist()
-        msg.linear.x = self.speed
-        msg.angular.z = self.omega
+        if not self.landed_stop:
+            msg.linear.x = self.speed
+            msg.angular.z = self.omega
         self.pub.publish(msg)
 
     def tick_pad(self):
