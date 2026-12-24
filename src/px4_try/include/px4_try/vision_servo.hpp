@@ -23,61 +23,63 @@ struct Target {
     double tx, ty, tz, t_vx, t_vy, t_ax, t_ay;
 };
 
+// 视觉伺服可调参数。默认值严格等于此前写入代码中的实验标定值，
+// 可通过 ROS 参数/YAML 在启动时覆盖，改参不需要重新编译。
+struct VisionServoParams {
+    // 位置额外预测提前量(s)。位置目标按 KF 速度沿切线向前领一点，补偿
+    // "采样+tick+PX4 响应"造成的切向滞后；速度/加速度前馈不在这里改。
+    // 1223_1439 单变量实验：切向滞后 3.44->2.06cm，但径向偏外 2.27->4.36cm，
+    // 总误差中位 4.65->5.06cm，故默认关闭(0.0)。
+    double predict_time = 0.0;
+
+    // ---- 滤波器选择 ----
+    // true: 6 状态匀加速卡尔曼(KF)，状态 [px,py,vx,vy,ax,ay]。
+    bool use_kalman = true;
+    // 位置目标是否使用 KF 滤波后的位置 fx_/fy_。
+    // false: 回退到原始视觉位置 wx_/wy_（仅作 A/B 对照/回退用）。
+    bool use_kf_position = true;
+    // KF 关闭时的回退：true=α-β-γ，false=一阶低通。
+    bool use_alpha_beta = true;
+    double alpha = 0.25;       // 一阶低通系数(仅 use_alpha_beta=false 时用)
+    double ab_alpha = 0.5;     // α-β 的位置修正增益
+    double ab_beta = 0.12;     // α-β 的速度修正增益
+    // α-β-γ 加速度修正增益。约定 acc += ab_gamma * r / (dt*dt)（不是 2γ/dt²）。
+    // 离线回放(1212_1156, dt≈67.6ms): γ=0 相位滞后 9.76°；γ=0.008 滞后 1.79°。
+    double ab_gamma = 0.008;
+
+    // ---- 6 状态 CA-KF 参数（离线数学/数据扫描结果）----
+    // 模型：匀加速 F；Q 为连续白 jerk 离散化；位置测量 R=σ²I。
+    // 原始视觉位置噪声 σ≈1.7cm，取 2cm；q_jerk≈0.01 处加速度向量 RMSE 最低；
+    // gate=9.21 为 2 自由度卡方 99%；连续拒绝达到 recover 次后重初始化。
+    double kf_q_jerk = 0.01;       // 连续白 jerk 谱密度
+    double kf_r_std = 0.02;        // 位置测量噪声标准差(m)
+    double kf_gate = 9.21;         // 新息 NIS 门限
+    int kf_recover = 3;            // 连续拒绝达到此次数后重初始化
+    double kf_init_vel_p = 0.02;   // 初始速度方差 (std≈0.14 m/s)
+    double kf_init_acc_p = 0.0025; // 初始加速度方差 (std≈0.05 m/s^2)
+
+    // 前馈加速度相位超前时间(s)。对圆周/转向运动，用 |a|/|v| 估计转向角速度，
+    // 按 cross(v,a) 的符号把加速度向量向前旋转 omega*tau，保持幅值。
+    // 离线三组 bag 扫描：tau=0.5~0.7 时方向误差约 24°->13~15°，取 0.6s。
+    double acc_phase_lead = 0.6;
+
+    // 速度/加速度输出硬限幅。停机坪真实速度约 0.15m/s，超过上限的估计不能传给飞控。
+    double max_vel = 0.5;   // m/s
+    double max_acc = 0.30;  // m/s^2，启动/异常加速度前馈硬限幅
+};
+
 // 视觉伺服:标记世界坐标 -> NED 目标点。
 // 位置与速度必须来自同一个数据源(标记的世界坐标),否则两者坐标系/时间基准不一致,
 // 前馈会与位置控制互相打架。
 class VisionServo {
 public:
+    // 安全领跑上限：防目标阶跃的护栏，保持编译期常量，不作为日常扫参项。
     static constexpr double kMaxStep = 0.35;   // 每次领跑的最大距离(m)
-    // 预测提前量(s)。位置目标按 KF 速度沿切线向前领一点，补偿"采样+tick+PX4 响应"
-    // 造成的切向滞后；速度/加速度前馈不在这里改。
-    // 当前圆周 r=0.25m、v=0.15m/s：tau=0.15s 时切向提前约 2.25cm（约 5.1°）。
-    // 单变量仿真 1223_1439 结果：切向滞后从 3.44cm 降到 2.06cm，但径向偏外从
-    // 2.27cm 恶化到 4.36cm，总误差中位 4.65cm -> 5.06cm，故暂时关闭预测(0.0)。
-    static constexpr double kPredictTime = 0.0;
 
-    // ---- 滤波器选择 ----
-    // true: 6 状态匀加速卡尔曼(KF)，状态 [px,py,vx,vy,ax,ay]。
-    //       离线 4 组 bag 扫描：q_jerk≈0.01 处加速度向量 RMSE 最低，
-    //       q 再大方向滞后略小但加速度噪声 P95 明显增大。
-    static constexpr bool kUseKalman = true;
-    // 位置目标是否使用 KF 滤波后的位置 fx_/fy_。
-    // true: 位置/速度/加速度统一来自 KF，NIS 拒绝的野值不会进入位置目标；
-    // false: 回退到原始视觉位置 wx_/wy_（仅作 A/B 对照/回退用）。
-    static constexpr bool kUseKfPosition = true;
-    // false 时回退到旧实现：α-β-γ 或一阶低通（仅作对照/回退用）。
-    static constexpr bool kUseAlphaBeta = true;
-    static constexpr double kAlpha = 0.25;        // 一阶低通系数(仅 kUseAlphaBeta=false 时用)
-    static constexpr double kAbAlpha = 0.5;       // α-β 的位置修正增益
-    static constexpr double kAbBeta = 0.12;       // α-β 的速度修正增益
-    // α-β-γ 的加速度修正增益。约定 acc += kAbGamma * r / (dt*dt)（不是 2γ/dt²）。
-    // 离线回放(1212_1156, 实测 dt≈67.6ms): γ=0 相位滞后 9.76°；
-    // γ=0.008 滞后 1.79°、速度误差中位 0.0298→0.0263 m/s，代价是速度幅值过冲 ~12%。
-    static constexpr double kAbGamma = 0.008;
-
-    // ---- 6 状态 CA-KF 参数（离线数学/数据扫描结果）----
-    // 模型：匀加速 F；Q 为连续白 jerk 离散化；位置测量 R=σ²I。
-    // 原始视觉位置噪声 σ≈1.7cm，取 2cm；q_jerk=0.01 为加速度向量 RMSE 最低点附近；
-    // gate=9.21 为 2 自由度卡方 99%；连续拒绝 3 次用当前测量重初始化，避免门限锁死。
-    static constexpr double kKfQJerk = 0.01;      // 连续白 jerk 谱密度
-    static constexpr double kKfRStd = 0.02;       // 位置测量噪声标准差(m)
-    static constexpr double kKfGate = 9.21;       // 新息 NIS 门限
-    static constexpr int kKfRecover = 3;          // 连续拒绝达到此次数后重初始化
-    static constexpr double kKfInitVelP = 0.02;   // 初始速度方差 (std≈0.14 m/s)
-    static constexpr double kKfInitAccP = 0.0025; // 初始加速度方差 (std≈0.05 m/s^2)
-
-    // 前馈加速度相位超前时间(s)。KF 的加速度估计仍落后真实向心加速度约 0.7s；
-    // 对圆周/转向运动，用 |a|/|v| 估计转向角速度，并按 cross(v,a) 的符号把加速度向量
-    // 向前旋转 omega*tau。它不改变加速度幅值，只在速度/加速度都明显且近似垂直时启用，
-    // 目标是减小前馈方向滞后，而不是替代 KF。设为 0 可关闭做 A/B 对照。
-    // 离线三组 bag 扫描：tau=0.5~0.7 时加速度方向误差约 24°->13~15°、向量 RMSE 降约 20~25%，
-    // P95 在 0.5~0.6 最小，取 0.6s。
-    static constexpr double kAccPhaseLead = 0.6;
-
-    // 速度估计的硬上限(m/s)。停机坪真实速度恒为 0.15 m/s,
-    // 任何超过这个值的估计都必然是差分错误,不能传给飞控。
-    static constexpr double kMaxVel = 0.5;
-    static constexpr double kMaxAcc = 0.30;   // 启动/异常加速度前馈硬限幅 m/s^2
+    explicit VisionServo(const VisionServoParams& params = VisionServoParams())
+    : p_(params) {}
+    void set_params(const VisionServoParams& params) { p_ = params; }
+    const VisionServoParams& params() const { return p_; }
 
     // 每收到一帧新的视觉测量就调用(在图像回调里,约15Hz),用图像时间戳更新 KF。
     // 不依赖 10Hz tick,因此不会因为 tick 只取最新一帧而丢弃中间帧。
@@ -94,6 +96,7 @@ private:
     void kf_init(double zx, double zy);
     void kf_update(double zx, double zy, double dt);
 
+    VisionServoParams p_;
     bool has_prev_ = false;
     double wx_ = 0.0, wy_ = 0.0;            // 最新一次有效的标记世界位置(NED)
     double vx_f_ = 0.0, vy_f_ = 0.0;        // 滤波后的速度

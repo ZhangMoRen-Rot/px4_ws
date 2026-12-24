@@ -5,6 +5,7 @@
 #include <cmath>
 
 #include <tf2_geometry_msgs/tf2_geometry_msgs.h>
+#include <rcl_interfaces/msg/parameter_descriptor.hpp>
 
 using namespace std::chrono_literals;
 using px4_msgs::msg::VehicleCommand;
@@ -135,6 +136,74 @@ MiniCircleNode::MiniCircleNode() : Node("mini_circle")
     // 又远小于一块电池的续航,不至于因为一段长断流把电耗在悬停上。
     declare_parameter("odom_lost_land_timeout", odom_lost_land_timeout_);
     odom_lost_land_timeout_ = this->get_parameter("odom_lost_land_timeout").as_double();
+
+    // ---------- 视觉伺服参数：启动时读取一次并设为只读 ----------
+    // 纯逻辑类 VisionServo 不依赖 ROS，这里把 ROS 参数组装成 VisionServoParams 传入。
+    {
+        rcl_interfaces::msg::ParameterDescriptor desc;
+        desc.read_only = true;
+        const px4_try::VisionServoParams defaults;
+        px4_try::VisionServoParams vp = defaults;
+        const double no_upper = 1e9;
+
+        auto get_bool = [&](const char* name, bool def) {
+            declare_parameter(name, def, desc);
+            return get_parameter(name).as_bool();
+        };
+        auto get_double = [&](const char* name, double def, double lo, double hi) {
+            declare_parameter(name, def, desc);
+            const double v = get_parameter(name).as_double();
+            if(!std::isfinite(v) || v < lo || v > hi)
+            {
+                RCLCPP_ERROR(get_logger(),
+                    "参数 %s=%.6g 非法(允许范围 [%.6g, %.6g])，使用默认值 %.6g",
+                    name, v, lo, hi, def);
+                return def;
+            }
+            return v;
+        };
+        auto get_int = [&](const char* name, int def, int lo) {
+            declare_parameter(name, def, desc);
+            const int v = static_cast<int>(get_parameter(name).as_int());
+            if(v < lo)
+            {
+                RCLCPP_ERROR(get_logger(),
+                    "参数 %s=%d 非法(必须 >= %d)，使用默认值 %d", name, v, lo, def);
+                return def;
+            }
+            return v;
+        };
+
+        vp.predict_time = get_double("vision.predict_time", defaults.predict_time, 0.0, no_upper);
+        vp.use_kalman = get_bool("vision.use_kalman", defaults.use_kalman);
+        vp.use_kf_position = get_bool("vision.use_kf_position", defaults.use_kf_position);
+        vp.use_alpha_beta = get_bool("vision.use_alpha_beta", defaults.use_alpha_beta);
+        vp.alpha = get_double("vision.alpha", defaults.alpha, 0.0, 1.0);
+        vp.ab_alpha = get_double("vision.ab_alpha", defaults.ab_alpha, 0.0, 1.0);
+        vp.ab_beta = get_double("vision.ab_beta", defaults.ab_beta, 0.0, 1.0);
+        vp.ab_gamma = get_double("vision.ab_gamma", defaults.ab_gamma, 0.0, no_upper);
+        vp.kf_q_jerk = get_double("vision.kf_q_jerk", defaults.kf_q_jerk, 0.0, no_upper);
+        vp.kf_r_std = get_double("vision.kf_r_std", defaults.kf_r_std, 1e-6, no_upper);
+        vp.kf_gate = get_double("vision.kf_gate", defaults.kf_gate, 1e-6, no_upper);
+        vp.kf_recover = get_int("vision.kf_recover", defaults.kf_recover, 1);
+        vp.kf_init_vel_p = get_double("vision.kf_init_vel_p", defaults.kf_init_vel_p, 0.0, no_upper);
+        vp.kf_init_acc_p = get_double("vision.kf_init_acc_p", defaults.kf_init_acc_p, 0.0, no_upper);
+        vp.acc_phase_lead = get_double("vision.acc_phase_lead", defaults.acc_phase_lead, 0.0, no_upper);
+        vp.max_vel = get_double("vision.max_vel", defaults.max_vel, 1e-6, no_upper);
+        vp.max_acc = get_double("vision.max_acc", defaults.max_acc, 0.0, no_upper);
+        servo_.set_params(vp);
+
+        RCLCPP_INFO(get_logger(),
+            "VisionServo参数: predict_time=%.3f use_kalman=%s use_kf_position=%s use_alpha_beta=%s "
+            "alpha=%.3f ab_alpha=%.3f ab_beta=%.3f ab_gamma=%.4f kf_q_jerk=%.4g kf_r_std=%.4g "
+            "kf_gate=%.4g kf_recover=%d kf_init_vel_p=%.4g kf_init_acc_p=%.4g "
+            "acc_phase_lead=%.3f max_vel=%.3f max_acc=%.3f",
+            vp.predict_time, vp.use_kalman ? "true" : "false",
+            vp.use_kf_position ? "true" : "false", vp.use_alpha_beta ? "true" : "false",
+            vp.alpha, vp.ab_alpha, vp.ab_beta, vp.ab_gamma, vp.kf_q_jerk, vp.kf_r_std,
+            vp.kf_gate, vp.kf_recover, vp.kf_init_vel_p, vp.kf_init_acc_p,
+            vp.acc_phase_lead, vp.max_vel, vp.max_acc);
+    }
 }
 
 void MiniCircleNode::tick()

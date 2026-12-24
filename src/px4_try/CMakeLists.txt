@@ -18,6 +18,7 @@ endif()
 # find dependencies
 find_package(ament_cmake REQUIRED)
 find_package(rclcpp REQUIRED)
+find_package(rcl_interfaces REQUIRED)
 find_package(sensor_msgs REQUIRED)
 find_package(tf2_ros REQUIRED)
 find_package(tf2_geometry_msgs REQUIRED)
@@ -33,7 +34,7 @@ add_executable(mini_circle
   src/flight_state_machine.cpp
 )
 target_include_directories(mini_circle PRIVATE include)
-ament_target_dependencies(mini_circle rclcpp sensor_msgs geometry_msgs tf2_ros tf2_geometry_msgs px4_msgs)
+ament_target_dependencies(mini_circle rclcpp rcl_interfaces sensor_msgs geometry_msgs tf2_ros tf2_geometry_msgs px4_msgs)
 install(TARGETS mini_circle DESTINATION lib/${PROJECT_NAME})
 
 add_executable(aruco_detector
@@ -51,6 +52,7 @@ install(TARGETS aruco_detector DESTINATION lib/${PROJECT_NAME})
 
 install(DIRECTORY launch DESTINATION share/${PROJECT_NAME})
 install(DIRECTORY rviz DESTINATION share/${PROJECT_NAME})
+install(DIRECTORY config DESTINATION share/${PROJECT_NAME})
 if(BUILD_TESTING)
   find_package(ament_lint_auto REQUIRED)
   # the following line skips the linter which checks for copyrights

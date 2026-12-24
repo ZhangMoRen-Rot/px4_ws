@@ -1,0 +1,19 @@
+mini_circle:
+  ros__parameters:
+    "vision.predict_time": 0.0
+    "vision.use_kalman": true
+    "vision.use_kf_position": true
+    "vision.use_alpha_beta": true
+    "vision.alpha": 0.25
+    "vision.ab_alpha": 0.5
+    "vision.ab_beta": 0.12
+    "vision.ab_gamma": 0.008
+    "vision.kf_q_jerk": 0.01
+    "vision.kf_r_std": 0.02
+    "vision.kf_gate": 9.21
+    "vision.kf_recover": 3
+    "vision.kf_init_vel_p": 0.02
+    "vision.kf_init_acc_p": 0.0025
+    "vision.acc_phase_lead": 0.6
+    "vision.max_vel": 0.5
+    "vision.max_acc": 0.30

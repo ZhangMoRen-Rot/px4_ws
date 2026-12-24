@@ -31,11 +31,11 @@ void VisionServo::kf_init(double zx, double zy)
     for(int i = 0; i < kN; ++i)
         for(int j = 0; j < kN; ++j) kf_P_[i][j] = 0.0;
 
-    const double r2 = kKfRStd * kKfRStd;
+    const double r2 = p_.kf_r_std * p_.kf_r_std;
     kf_P_[0][0] = r2;
     kf_P_[1][1] = r2;
-    kf_P_[2][2] = kKfInitVelP;  kf_P_[3][3] = kKfInitVelP;
-    kf_P_[4][4] = kKfInitAccP;  kf_P_[5][5] = kKfInitAccP;
+    kf_P_[2][2] = p_.kf_init_vel_p;  kf_P_[3][3] = p_.kf_init_vel_p;
+    kf_P_[4][4] = p_.kf_init_acc_p;  kf_P_[5][5] = p_.kf_init_acc_p;
 
     kf_reject_streak_ = 0;
     kf_initialized_ = true;
@@ -58,7 +58,7 @@ void VisionServo::kf_update(double zx, double zy, double dt)
     F[2][4] = dt;
     F[3][5] = dt;
 
-    const double q = kKfQJerk;
+    const double q = p_.kf_q_jerk;
     const double dt2 = dt * dt;
     const double dt3 = dt2 * dt;
     const double dt4 = dt3 * dt;
@@ -105,7 +105,7 @@ void VisionServo::kf_update(double zx, double zy, double dt)
     }
 
     // ---- 更新：位置测量，2x2 新息协方差 + NIS 门限 ----
-    const double r2 = kKfRStd * kKfRStd;
+    const double r2 = p_.kf_r_std * p_.kf_r_std;
     const double y0 = zx - kf_x_[0];
     const double y1 = zy - kf_x_[1];
     const double s00 = kf_P_[0][0] + r2;
@@ -123,7 +123,7 @@ void VisionServo::kf_update(double zx, double zy, double dt)
     const double i11 = s00 / det;
     const double nis = y0 * (i00 * y0 + i01 * y1) + y1 * (i01 * y0 + i11 * y1);
 
-    if(nis <= kKfGate)
+    if(nis <= p_.kf_gate)
     {
         double K[kN][2] = {};
         for(int i = 0; i < kN; ++i)
@@ -153,7 +153,7 @@ void VisionServo::kf_update(double zx, double zy, double dt)
         ++kf_reject_streak_;
         for(int i = 0; i < kN; ++i)
             for(int j = 0; j < kN; ++j) kf_P_[i][j] *= 1.5;
-        if(kf_reject_streak_ >= kKfRecover) kf_init(zx, zy);
+        if(kf_reject_streak_ >= p_.kf_recover) kf_init(zx, zy);
     }
 }
 
@@ -175,15 +175,15 @@ void VisionServo::update_measurement(const Offset2D& marker_world, double marker
             fx_ = wx_;
             fy_ = wy_;
             vx_f_ = vy_f_ = ax_f_ = ay_f_ = 0.0;
-            if(kUseKalman) kf_init(wx_, wy_);
+            if(p_.use_kalman) kf_init(wx_, wy_);
         }
         else if(dt > 0.02)
         {
-            if(kUseKalman)
+            if(p_.use_kalman)
             {
                 kf_update(wx_, wy_, dt);
             }
-            else if(kUseAlphaBeta)
+            else if(p_.use_alpha_beta)
             {
                 // ---- α-β-γ 滤波(旧实现，保留作回退对照) ----
                 const double jump = std::hypot(wx_ - pret_mw_x_, wy_ - pret_mw_y_);
@@ -197,12 +197,12 @@ void VisionServo::update_measurement(const Offset2D& marker_world, double marker
                 {
                     const double rx = wx_ - ppx;        // 残差
                     const double ry = wy_ - ppy;
-                    fx_ = ppx + kAbAlpha * rx;          // update
-                    fy_ = ppy + kAbAlpha * ry;
-                    vx_f_ = vpx + kAbBeta * rx / dt;
-                    vy_f_ = vpy + kAbBeta * ry / dt;
-                    ax_f_ += kAbGamma * rx / (dt * dt);
-                    ay_f_ += kAbGamma * ry / (dt * dt);
+                    fx_ = ppx + p_.ab_alpha * rx;          // update
+                    fy_ = ppy + p_.ab_alpha * ry;
+                    vx_f_ = vpx + p_.ab_beta * rx / dt;
+                    vy_f_ = vpy + p_.ab_beta * ry / dt;
+                    ax_f_ += p_.ab_gamma * rx / (dt * dt);
+                    ay_f_ += p_.ab_gamma * ry / (dt * dt);
                 }
                 else
                 {
@@ -221,8 +221,8 @@ void VisionServo::update_measurement(const Offset2D& marker_world, double marker
                 {
                     const double raw_vx = (wx_ - pret_mw_x_) / dt;
                     const double raw_vy = (wy_ - pret_mw_y_) / dt;
-                    vx_f_ = kAlpha * raw_vx + (1.0 - kAlpha) * vx_f_;
-                    vy_f_ = kAlpha * raw_vy + (1.0 - kAlpha) * vy_f_;
+                    vx_f_ = p_.alpha * raw_vx + (1.0 - p_.alpha) * vx_f_;
+                    vy_f_ = p_.alpha * raw_vy + (1.0 - p_.alpha) * vy_f_;
                 }
             }
         }
@@ -233,7 +233,7 @@ void VisionServo::update_measurement(const Offset2D& marker_world, double marker
         fx_ = wx_;
         fy_ = wy_;
         vx_f_ = vy_f_ = ax_f_ = ay_f_ = 0.0;
-        if(kUseKalman) kf_init(wx_, wy_);
+        if(p_.use_kalman) kf_init(wx_, wy_);
     }
 
     pret_mw_x_ = wx_;
@@ -244,7 +244,7 @@ void VisionServo::update_measurement(const Offset2D& marker_world, double marker
     // 把最新滤波状态取出来，供之前的 tick 外推使用。
     // 注意：这里只保存“滤波状态”，相位超前、硬限幅和领跑限制都在 predict() 里做，
     // 因此它们不会写回 KF 内部状态。
-    if(kUseKalman && kf_initialized_)
+    if(p_.use_kalman && kf_initialized_)
     {
         fx_ = kf_x_[0];
         fy_ = kf_x_[1];
@@ -266,9 +266,9 @@ Target VisionServo::predict(const Pose2D& odom, double age, double ground_z, dou
     const double tau = std::min(std::max(age, 0.0), 0.45);
 
     // 位置来源可选：默认使用 KF 滤波位置 fx_/fy_，使位置/速度/加速度同源；
-    // kUseKfPosition=false 时回退到原始视觉位置 wx_/wy_ 做 A/B。
-    const double px0 = kUseKfPosition ? fx_ : wx_;
-    const double py0 = kUseKfPosition ? fy_ : wy_;
+    // p_.use_kf_position=false 时回退到原始视觉位置 wx_/wy_ 做 A/B。
+    const double px0 = p_.use_kf_position ? fx_ : wx_;
+    const double py0 = p_.use_kf_position ? fy_ : wy_;
 
     double vx = vx_f_;
     double vy = vy_f_;
@@ -286,11 +286,11 @@ Target VisionServo::predict(const Pose2D& odom, double age, double ground_z, dou
     const double speed = std::hypot(vx, vy);
     const double acc = std::hypot(ax, ay);
     const double cross = vx * ay - vy * ax;
-    if(kAccPhaseLead > 0.0 && speed > 0.03 && acc > 0.005 &&
+    if(p_.acc_phase_lead > 0.0 && speed > 0.03 && acc > 0.005 &&
        std::fabs(cross) > 0.3 * speed * acc)
     {
         const double omega = std::min(acc / speed, 2.0);
-        double phi = std::copysign(omega * kAccPhaseLead, cross);
+        double phi = std::copysign(omega * p_.acc_phase_lead, cross);
         phi = std::min(std::max(phi, -0.7), 0.7);
         const double c = std::cos(phi);
         const double s = std::sin(phi);
@@ -302,14 +302,14 @@ Target VisionServo::predict(const Pose2D& odom, double age, double ground_z, dou
 
     // 硬限幅放在滤波之后:即使前面闸门漏掉异常,也不会把危险值传出去。
     // 只限幅输出，不写回 KF 内部状态。
-    ax = std::min(std::max(ax, -kMaxAcc), kMaxAcc);
-    ay = std::min(std::max(ay, -kMaxAcc), kMaxAcc);
-    vx = std::min(std::max(vx, -kMaxVel), kMaxVel);
-    vy = std::min(std::max(vy, -kMaxVel), kMaxVel);
+    ax = std::min(std::max(ax, -p_.max_acc), p_.max_acc);
+    ay = std::min(std::max(ay, -p_.max_acc), p_.max_acc);
+    vx = std::min(std::max(vx, -p_.max_vel), p_.max_vel);
+    vy = std::min(std::max(vy, -p_.max_vel), p_.max_vel);
 
-    // 额外预测提前量(kPredictTime，当前为0)；速度/加速度前馈不再额外修改。
-    px += vx * kPredictTime;
-    py += vy * kPredictTime;
+    // 额外预测提前量(p_.predict_time，当前为0)；速度/加速度前馈不再额外修改。
+    px += vx * p_.predict_time;
+    py += vy * p_.predict_time;
 
     // 领跑:目标点相对机体最多领先 kMaxStep,避免一次性跳变让 PX4 全力加速再急刹
     const double ex = px - odom.x;

@@ -21,6 +21,14 @@ def generate_launch_description():
         description="是否使用仿真时钟(/clock)；真机运行时传 false"
     )
     use_sim_time = LaunchConfiguration('use_sim_time')
+    servo_params_file_arg = DeclareLaunchArgument(
+        "servo_params_file",
+        default_value=os.path.join(
+            get_package_share_directory("px4_try"), "config", "servo_params.yaml"
+        ),
+        description="视觉伺服参数 YAML 文件；做单变量实验时可复制修改后传入"
+    )
+    servo_params_file = LaunchConfiguration('servo_params_file')
     altitude_arg = DeclareLaunchArgument(
         "takeoff_height",
         default_value='3.0',
@@ -169,6 +177,7 @@ def generate_launch_description():
 
     return LaunchDescription([
         use_sim_time_arg,
+        servo_params_file_arg,
         altitude_arg,
         arrive_dist_arg,
         align_hold_time_arg,
@@ -236,7 +245,7 @@ def generate_launch_description():
         Node(
             package="px4_try",
             executable="mini_circle",
-            parameters=[{
+            parameters=[servo_params_file, {
                 "use_sim_time": ParameterValue(use_sim_time, value_type=bool),
                 "takeoff_height": ParameterValue(altitude, value_type=float),
                 "arrive_dist": ParameterValue(arrive_dist, value_type=float),

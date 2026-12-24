@@ -4,31 +4,39 @@
 
 ## 1. 当前基准参数
 
-### 1.1 视觉伺服 / KF（`src/px4_try/include/px4_try/vision_servo.hpp`）
+### 1.1 视觉伺服 / KF（`vision_servo.hpp` 的 `VisionServoParams`）
 
-| 常量 | 当前值 | 作用 |
+视觉伺服参数通过 ROS 参数（`vision.*`）在启动时读取一次并设为只读，默认值在 `VisionServoParams` 中定义；默认 YAML 为 `src/px4_try/config/servo_params.yaml`。做单变量实验时复制该 YAML、修改后通过 launch 参数 `servo_params_file:=/path/to/xxx.yaml` 传入，不需要重新编译，也不会在飞行中动态改参。启动日志会打印 `VisionServo参数: ...`，bag 的 `/rosout` 可追溯。
+
+| ROS 参数 | 当前值 | 作用 |
 |---|---:|---|
-| `kUseKalman` | `true` | 使用 6 状态 CA-KF；`false` 时回退 α-β-γ / 一阶低通 |
-| `kUseAlphaBeta` | `true` | 回退路径开关（仅 `kUseKalman=false` 生效） |
-| `kKfQJerk` | `0.01` | 连续白 jerk 过程噪声；越大越跟得快但噪声/抖动越大 |
-| `kKfRStd` | `0.02` | 位置测量噪声标准差（m），R = 0.02² |
-| `kKfGate` | `9.21` | 2 自由度卡方 99% 新息门限；越小越容易拒绝野值 |
-| `kKfRecover` | `3` | 连续拒绝多少次后用当前测量重初始化 |
-| `kKfInitVelP` | `0.02` | KF 冷启动速度方差 |
-| `kKfInitAccP` | `0.0025` | KF 冷启动加速度方差 |
-| `kAccPhaseLead` | `0.6` | 加速度相位超前时间（s）；0 关闭 |
-| `kPredictTime` | `0.0` | 位置预测时间（s）；已实验 0.15 效果变差并回退 |
-| `kMaxVel` | `0.5` | 输出速度硬限幅（m/s），不回写 KF |
-| `kMaxAcc` | `0.30` | 输出加速度硬限幅（m/s²），防止启动/异常前馈尖峰 |
-| `kMaxStep` | `0.35` | 相对当前 odom 的最大位置目标步长（m） |
+| `vision.use_kalman` | `true` | 使用 6 状态 CA-KF；`false` 时回退 α-β-γ / 一阶低通 |
+| `vision.use_kf_position` | `true` | 位置目标使用 KF 滤波位置；`false` 回退原始视觉位置做 A/B |
+| `vision.use_alpha_beta` | `true` | 回退路径开关（仅 `vision.use_kalman=false` 生效） |
+| `vision.alpha` | `0.25` | 一阶低通系数（仅 `use_alpha_beta=false` 时用） |
+| `vision.ab_alpha` | `0.5` | α-β-γ 位置增益 |
+| `vision.ab_beta` | `0.12` | α-β-γ 速度增益 |
+| `vision.ab_gamma` | `0.008` | α-β-γ 加速度增益 |
+| `vision.kf_q_jerk` | `0.01` | 连续白 jerk 过程噪声；越大越跟得快但噪声/抖动越大 |
+| `vision.kf_r_std` | `0.02` | 位置测量噪声标准差（m），R = 0.02² |
+| `vision.kf_gate` | `9.21` | 2 自由度卡方 99% 新息门限；越小越容易拒绝野值 |
+| `vision.kf_recover` | `3` | 连续拒绝多少次后用当前测量重初始化 |
+| `vision.kf_init_vel_p` | `0.02` | KF 冷启动速度方差 |
+| `vision.kf_init_acc_p` | `0.0025` | KF 冷启动加速度方差 |
+| `vision.acc_phase_lead` | `0.6` | 加速度相位超前时间（s）；0 关闭 |
+| `vision.predict_time` | `0.0` | 位置预测时间（s）；已实验 0.15 效果变差并回退 |
+| `vision.max_vel` | `0.5` | 输出速度硬限幅（m/s），不回写 KF |
+| `vision.max_acc` | `0.30` | 输出加速度硬限幅（m/s²），防止启动/异常前馈尖峰 |
+| `kMaxStep`（编译期常量） | `0.35` | 相对当前 odom 的最大位置目标步长（m），安全护栏不参数化 |
 
 其余内部常数：
 
 - KF 状态 `[px, py, vx, vy, ax, ay]`，NED/local_origin 水平系。
 - F 为匀加速模型；Q 为连续白 jerk 离散化。
-- 只在 `0.02 < dt < 0.5` 时更新 KF；跳变门限用于拒绝异常测量（旧 α-β-γ 路径使用 `0.45*dt+0.03`，超限重置位置/加速度但不重置速度）。
-- 相位超前：`omega = min(acc/speed, 2.0)`，旋转角 `phi = copysign(omega*kAccPhaseLead, cross)`，限幅 ±0.7 rad；条件 `speed>0.03 && acc>0.005 && |cross|>0.3*speed*acc`。
-- 位置输出仍用 `wx_/wy_` + `vx_f_*kPredictTime`，不是 KF 平滑位置。
+- 视觉回调逐帧用图像时间戳更新 KF：`0.02 < dt < 0.5` 正常更新；`dt >= 0.5` 直接用当前测量重初始化，避免旧状态被连续 NIS 拒绝；`dt <= 0.02` 重复/异常时间戳跳过。tick 用最近一帧状态按 age 做匀加速外推，最多外推到 0.45s（小于 marker stale 0.5s）。
+- 跳变门限用于拒绝异常测量（旧 α-β-γ 路径使用 `0.45*dt+0.03`，超限重置位置/加速度但不重置速度）。
+- 相位超前：`omega = min(acc/speed, 2.0)`，旋转角 `phi = copysign(omega*acc_phase_lead, cross)`，限幅 ±0.7 rad；条件 `speed>0.03 && acc>0.005 && |cross|>0.3*speed*acc`。
+- 位置输出默认使用 KF 滤波位置 `fx_/fy_` + 速度外推 + `predict_time`；`vision.use_kf_position=false` 时回退原始 `wx_/wy_` 做 A/B。
 
 ### 1.2 任务与降落（`mission_state_machine.hpp`，launch 可覆盖）
 
@@ -38,7 +46,7 @@
 | `search_timeout` | 5.0 | 起飞后搜索超时 |
 | `arrive_dist` | 0.1 | 对准完成阈值（m） |
 | `align_hold_time` | 2.0 | 连续稳定对准多久后开始下降（s） |
-| `align_timeout` | 20.0 | 对准超时日志节流（不是失败） |
+| `align_timeout` | 20.0 | 对准阶段总超时（s）；超时仍不稳定则任务失败并转安全降落 |
 | `lost_timeout` | 3.0 | 旧 `LOST` 状态超时；当前主路径走 `REACQUIRE` |
 | `descend_rate` | 0.3 | 下降段速度（m/s） |
 | `land_alt` | 1.2 | 低空保持高度（m） |
@@ -92,8 +100,8 @@ launch 参数透传见 `src/px4_try/launch/mini_circle.launch.py`；`search_time
 不要同时改多个参数。推荐单变量、固定条件、重复 2–3 次：
 
 1. **先保证视觉/检测稳定**：看 `/aruco/pose` 的间隔、丢失率、重投影误差；如果检测本身抖动，调控制参数没有意义。
-2. **滤波器**：`kKfQJerk`、`kKfRStd`、门限。用离线 bag 回放评估速度/加速度相位与噪声，再看实飞。
-3. **前馈/限幅**：`kAccPhaseLead`、`kMaxAcc`、`kMaxVel`。注意加速度方向滞后与径向/切向误差的权衡。
+2. **滤波器**：`vision.kf_q_jerk`、`vision.kf_r_std`、`vision.kf_gate`。用离线 bag 回放评估速度/加速度相位与噪声，再看实飞。
+3. **前馈/限幅**：`vision.acc_phase_lead`、`vision.max_acc`、`vision.max_vel`。注意加速度方向滞后与径向/切向误差的权衡。
 4. **任务时序**：`align_hold_time`、`land_alt`、`hold_duration`、`touchdown_alt`、`final_descend_rate`、`final_lost_timeout`。
 5. **丢失策略**：`lost_hold_time`、`lost_retry_timeout`、`reacquire_confirm_frames`、`retry_alt`、`close_land_dist`。
 6. **偏航**：板姿态已经足够准，优先调低通/门控而不是回到速度 atan2。
