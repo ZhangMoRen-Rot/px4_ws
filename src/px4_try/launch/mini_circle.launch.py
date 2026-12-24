@@ -15,6 +15,12 @@ def generate_launch_description():
     rviz_config = os.path.join(
         get_package_share_directory("px4_try"), "rviz", "mini_circle.rviz"
     )
+    use_sim_time_arg = DeclareLaunchArgument(
+        "use_sim_time",
+        default_value='true',
+        description="是否使用仿真时钟(/clock)；真机运行时传 false"
+    )
+    use_sim_time = LaunchConfiguration('use_sim_time')
     altitude_arg = DeclareLaunchArgument(
         "takeoff_height",
         default_value='3.0',
@@ -57,6 +63,12 @@ def generate_launch_description():
         description="低空保持跟踪多久后开始末段下降(s);0表示一直保持跟踪"
     )
     hold_duration = LaunchConfiguration('hold_duration')
+    hold_timeout_arg = DeclareLaunchArgument(
+        "hold_timeout",
+        default_value='20.0',
+        description="低空保持等待末段下降的超时(s),仅在 final_descent 且 hold_duration>0 时生效"
+    )
+    hold_timeout = LaunchConfiguration('hold_timeout')
     final_descent_arg = DeclareLaunchArgument(
         "final_descent",
         default_value='true',
@@ -99,6 +111,18 @@ def generate_launch_description():
         description="丢失超过此时间后爬升/安全兜底(s)"
     )
     lost_retry_timeout = LaunchConfiguration('lost_retry_timeout')
+    reacquire_total_timeout_arg = DeclareLaunchArgument(
+        "reacquire_total_timeout",
+        default_value='15.0',
+        description="重捕状态总超时(s),防止间歇检测导致无限悬停"
+    )
+    reacquire_total_timeout = LaunchConfiguration('reacquire_total_timeout')
+    reacquire_climb_timeout_arg = DeclareLaunchArgument(
+        "reacquire_climb_timeout",
+        default_value='5.0',
+        description="重捕爬升到安全高度的超时(s)"
+    )
+    reacquire_climb_timeout = LaunchConfiguration('reacquire_climb_timeout')
     close_land_dist_arg = DeclareLaunchArgument(
         "close_land_dist",
         default_value='0.4',
@@ -144,6 +168,7 @@ def generate_launch_description():
     use_rviz = LaunchConfiguration('rviz')
 
     return LaunchDescription([
+        use_sim_time_arg,
         altitude_arg,
         arrive_dist_arg,
         align_hold_time_arg,
@@ -151,6 +176,7 @@ def generate_launch_description():
         land_alt_arg,
         descent_timeout_arg,
         hold_duration_arg,
+        hold_timeout_arg,
         final_descent_arg,
         final_descend_rate_arg,
         touchdown_alt_arg,
@@ -158,6 +184,8 @@ def generate_launch_description():
         final_descent_timeout_arg,
         lost_hold_time_arg,
         lost_retry_timeout_arg,
+        reacquire_total_timeout_arg,
+        reacquire_climb_timeout_arg,
         close_land_dist_arg,
         reacquire_confirm_frames_arg,
         retry_alt_arg,
@@ -170,12 +198,13 @@ def generate_launch_description():
             package="tf2_ros",
             executable="static_transform_publisher",
             arguments=['1.01', '0.98', '0.04', '0', '0', '0', 'world', 'local_origin'],
+            parameters=[{"use_sim_time": ParameterValue(use_sim_time, value_type=bool)}],
         ),
 
         Node(
             package="px4_practice",
             executable="tf_broadcaster",
-            parameters=[{"use_sim_time": ParameterValue(True, value_type=bool)}],
+            parameters=[{"use_sim_time": ParameterValue(use_sim_time, value_type=bool)}],
             output="log",
         ),
 
@@ -184,12 +213,14 @@ def generate_launch_description():
             executable="static_transform_publisher",
             arguments=['0.108', '0', '-0.01', '0', '1.5708', '0',
                        'base_link', 'camera_down_link'],
+            parameters=[{"use_sim_time": ParameterValue(use_sim_time, value_type=bool)}],
             output="log",
         ),
         Node(
             package="px4_try",
             executable="aruco_detector",
             parameters=[{
+                "use_sim_time": ParameterValue(use_sim_time, value_type=bool),
                 "image_topic": "/down_camera/image_raw",
                 "frame_id": "camera_down_link",
                 # 内参对标亚博 IMX219 摄像头(对角 FOV 77 度,4:3 传感器)。
@@ -206,6 +237,7 @@ def generate_launch_description():
             package="px4_try",
             executable="mini_circle",
             parameters=[{
+                "use_sim_time": ParameterValue(use_sim_time, value_type=bool),
                 "takeoff_height": ParameterValue(altitude, value_type=float),
                 "arrive_dist": ParameterValue(arrive_dist, value_type=float),
                 "align_hold_time": ParameterValue(align_hold_time, value_type=float),
@@ -213,6 +245,7 @@ def generate_launch_description():
                 "land_alt": ParameterValue(land_alt, value_type=float),
                 "descent_timeout": ParameterValue(descent_timeout, value_type=float),
                 "hold_duration": ParameterValue(hold_duration, value_type=float),
+                "hold_timeout": ParameterValue(hold_timeout, value_type=float),
                 "final_descent": ParameterValue(final_descent, value_type=bool),
                 "final_descend_rate": ParameterValue(final_descend_rate, value_type=float),
                 "touchdown_alt": ParameterValue(touchdown_alt, value_type=float),
@@ -220,6 +253,8 @@ def generate_launch_description():
                 "final_descent_timeout": ParameterValue(final_descent_timeout, value_type=float),
                 "lost_hold_time": ParameterValue(lost_hold_time, value_type=float),
                 "lost_retry_timeout": ParameterValue(lost_retry_timeout, value_type=float),
+                "reacquire_total_timeout": ParameterValue(reacquire_total_timeout, value_type=float),
+                "reacquire_climb_timeout": ParameterValue(reacquire_climb_timeout, value_type=float),
                 "close_land_dist": ParameterValue(close_land_dist, value_type=float),
                 "reacquire_confirm_frames": ParameterValue(reacquire_confirm_frames, value_type=int),
                 "retry_alt": ParameterValue(retry_alt, value_type=float),
@@ -234,7 +269,7 @@ def generate_launch_description():
             executable="rviz2",
             name="rviz2",
             arguments=["-d", rviz_config],
-            parameters=[{"use_sim_time": ParameterValue(True, value_type=bool)}],
+            parameters=[{"use_sim_time": ParameterValue(use_sim_time, value_type=bool)}],
             output="log",
         ),
         Node(

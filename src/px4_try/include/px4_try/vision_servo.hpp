@@ -41,6 +41,10 @@ public:
     //       离线 4 组 bag 扫描：q_jerk≈0.01 处加速度向量 RMSE 最低，
     //       q 再大方向滞后略小但加速度噪声 P95 明显增大。
     static constexpr bool kUseKalman = true;
+    // 位置目标是否使用 KF 滤波后的位置 fx_/fy_。
+    // true: 位置/速度/加速度统一来自 KF，NIS 拒绝的野值不会进入位置目标；
+    // false: 回退到原始视觉位置 wx_/wy_（仅作 A/B 对照/回退用）。
+    static constexpr bool kUseKfPosition = true;
     // false 时回退到旧实现：α-β-γ 或一阶低通（仅作对照/回退用）。
     static constexpr bool kUseAlphaBeta = true;
     static constexpr double kAlpha = 0.25;        // 一阶低通系数(仅 kUseAlphaBeta=false 时用)
@@ -74,9 +78,15 @@ public:
     // 任何超过这个值的估计都必然是差分错误,不能传给飞控。
     static constexpr double kMaxVel = 0.5;
     static constexpr double kMaxAcc = 0.30;   // 启动/异常加速度前馈硬限幅 m/s^2
-    // marker 参数仅保留给「当前误差」语义;世界坐标以 marker_world 为准。
-    Target step(const Pose2D& odom, const Offset& marker, const Offset2D& marker_world,
-                double marker_stamp, double now, bool new_sample, double ground_z, double alt);
+
+    // 每收到一帧新的视觉测量就调用(在图像回调里,约15Hz),用图像时间戳更新 KF。
+    // 不依赖 10Hz tick,因此不会因为 tick 只取最新一帧而丢弃中间帧。
+    void update_measurement(const Offset2D& marker_world, double marker_stamp);
+
+    // 每个 10Hz tick 调用:把最近一次滤波状态按 age(距该帧的秒数)外推到当前时刻,
+    // 再做相位超前/限幅/领跑限制并返回目标。age<=0 表示不做外推。
+    Target predict(const Pose2D& odom, double age, double ground_z, double alt);
+
     // 丢失重捕后调用: 下次样本重新初始化 KF,避免用旧状态外推
     void reset() { has_prev_ = false; kf_initialized_ = false; kf_reject_streak_ = 0;
                    vx_f_ = 0.0; vy_f_ = 0.0; ax_f_ = 0.0; ay_f_ = 0.0; }

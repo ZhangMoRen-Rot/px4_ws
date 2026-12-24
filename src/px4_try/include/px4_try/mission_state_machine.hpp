@@ -28,13 +28,16 @@ struct MissionConfig{
     double land_alt = 1.2;          // 下降到这个可见高度后停止下降,转入低空保持跟踪
     double descent_timeout = 20.0;  // 下降阶段兜底超时
     double hold_duration = 2.0;    // 低空保持跟踪多久后进入末段下降;0表示一直保持,不自动落地
+    double hold_timeout = 20.0;    // 低空保持等待末段下降的超时(s),<=0 关闭；仅在 final_descent && hold_duration>0 时生效
     bool final_descent = true;     // 是否在低空保持后继续末段下降,一直跟到接近板面再交 PX4 LAND
     double final_descend_rate = 0.2;   // 末段下降速度(m/s),比高空下降更慢
     double touchdown_alt = 0.20;   // 末段降到这个高度(m,相对起飞地面)交给 PX4 LAND 触地
     double final_lost_timeout = 0.5;   // 末段丢失视觉后继续盲降的容忍时间(s)
     double final_descent_timeout = 15.0; // 末段下降兜底超时(s)
     double lost_hold_time = 0.5;       // 短时丢帧冻结等待时间(s)
-    double lost_retry_timeout = 3.0;   // 丢失超过此时间后进入爬升/安全兜底(s)
+    double lost_retry_timeout = 3.0;   // 丢失超过此时间后进入爬升/安全兜底(s);到达安全高度后也作为搜索窗口(s)
+    double reacquire_total_timeout = 15.0; // REACQUIRE 总超时(s),不因间歇检测刷新,防止无限悬停
+    double reacquire_climb_timeout = 5.0;  // 爬升到安全高度的超时(s)
     double close_land_dist = 0.4;      // 末段最后视觉距离小于此值才允许就近转LAND(m)
     int reacquire_confirm_frames = 3;  // 重捕需要连续确认的帧数
     double retry_alt = 2.0;            // 重捕安全高度(m,相对起飞地面)
@@ -56,12 +59,13 @@ public:
     // 数据断流恢复后调用:当前观察窗口从此刻重算,断流时长不计入超时预算。
     // 没有这一步的话,断流 6 秒恢复后 el 直接跳 6 秒,搜索窗口(5s)会立刻
     // 判成"搜索超时"去升高,而那段时间画面根本没在推进,纯属误判。
-    void rebase(double now) { enter_time_ = now; aligning_ = false; reacquire_count_ = 0; }
+    void rebase(double now) { enter_time_ = now; aligning_ = false; reacquire_count_ = 0; reacquire_start_time_ = now; }
     State state() const { return state_; };
 
 private:
     State state_ = State::SEARCHING;
     double median_dist() const;                 //中值滤波,来提高无人机降落的稳定性
+    void update_dist_sample(double dist, uint32_t sample_id); // 用新检测样本更新中值窗口
     int dist_idx_ = 0;
     bool has_sample_ = false;
     uint32_t last_sample_ = 0;
@@ -76,6 +80,8 @@ private:
     int reacquire_count_ = 0;                   //重捕连续确认计数
     uint32_t last_reacquire_sample_ = 0;        //重捕计数对应的检测序号
     bool reacquire_climbed_ = false;            //本次重捕是否已经请求爬升
+    bool reacquire_reached_safe_ = false;       //本次重捕是否已到达安全高度(到达后重新计搜索窗口)
+    double reacquire_start_time_ = 0.0;         //进入 REACQUIRE 的总超时起点(不因间歇检测刷新)
 };
 
 } // namespace px4_try

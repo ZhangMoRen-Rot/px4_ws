@@ -12,6 +12,8 @@ void MissionStateMachine::set(State s, double now)
         reacquire_count_ = 0;
         last_reacquire_sample_ = 0;
         reacquire_climbed_ = false;
+        reacquire_reached_safe_ = false;
+        reacquire_start_time_ = now;
     }
 }
 double MissionStateMachine::median_dist() const
@@ -23,6 +25,18 @@ double MissionStateMachine::median_dist() const
     if((x<=y && y<=z) || (z<=y && y <=x)) return y;
     if((y<=x && x<=z) || (z<=x && x <=y)) return x;
     return z;
+}
+
+void MissionStateMachine::update_dist_sample(double dist, uint32_t sample_id)
+{
+    if(!has_sample_ || sample_id != last_sample_) // 每个新检测帧只更新一次中值窗口
+    {
+        last_sample_ = sample_id;
+        has_sample_ = true;
+        dist_buf_[dist_idx_] = dist;
+        dist_idx_ = (dist_idx_ + 1) % 3;
+        if(dist_n_ < 3) ++dist_n_;
+    }
 }
 
 MissionOutput MissionStateMachine::tick(bool detected, double dist, double alt, double now, uint32_t sample_id, bool alt_reached, bool contact, double last_seen_dist, const MissionConfig& cfg)
@@ -70,14 +84,7 @@ MissionOutput MissionStateMachine::tick(bool detected, double dist, double alt, 
             }
             else                                              //设定中值滤波来提高无人机降落的稳定性,避免因为单帧误差过大而导致无人机频繁升高/下降
             {
-                if(!has_sample_ || sample_id != last_sample_) //如果没有样本或着样本序号不一样,就更新样本
-                {
-                    last_sample_ = sample_id;               
-                    has_sample_ = true;
-                    dist_buf_[dist_idx_] = dist;
-                    dist_idx_ = (dist_idx_ + 1) % 3;
-                    if(dist_n_ < 3) ++dist_n_;                //中值滤波,不断更新最新的3个误差样本,过滤掉单帧误差过大的情况
-                }
+                update_dist_sample(dist, sample_id);
                 out.servo = true;
                 if (median_dist() < cfg.arrive_dist)
                 {
@@ -99,10 +106,11 @@ MissionOutput MissionStateMachine::tick(bool detected, double dist, double alt, 
                 else
                 {
                     aligning_ = false;
-                    if (el > cfg.align_timeout)
+                    if (cfg.align_timeout > 0.0 && el > cfg.align_timeout)
                     {
-                        out.log = "对准超时,误差仍大于 0.1m";
-                        enter_time_ = now;   //每 20s 提示一次,避免 10Hz 刷屏
+                        out.result = MissionResult::FAILED;
+                        out.error = true;
+                        out.log = "对准超时,误差仍大于阈值,任务失败";
                     }
                 }
             }
@@ -122,6 +130,27 @@ MissionOutput MissionStateMachine::tick(bool detected, double dist, double alt, 
             }
             break;
         case State::REACQUIRE:
+        {
+            // REACQUIRE 总超时从进入该状态开始累计，不因间歇性检测帧刷新：
+            // 否则“偶尔来一帧、但凑不满连续确认帧”会让飞机无限悬停。
+            if (cfg.reacquire_total_timeout > 0.0 &&
+                (now - reacquire_start_time_) > cfg.reacquire_total_timeout)
+            {
+                out.result = MissionResult::DONE;
+                out.error = true;
+                out.log = "重捕总超时,转安全降落";
+                break;
+            }
+
+            // 到达安全高度的上升沿：把搜索窗口从这里重新计时，
+            // 不能把爬升时间算进搜索时间，否则爬得慢一点刚到就判失败。
+            if (reacquire_climbed_ && !reacquire_reached_safe_ && alt_reached)
+            {
+                reacquire_reached_safe_ = true;
+                enter_time_ = now;
+                out.log = "到达安全高度,开始重捕搜索";
+            }
+
             if (detected)
             {
                 if (sample_id != last_reacquire_sample_)
@@ -145,6 +174,7 @@ MissionOutput MissionStateMachine::tick(bool detected, double dist, double alt, 
                 break;
             }
             reacquire_count_ = 0;
+
             if (!reacquire_climbed_)
             {
                 if (now - last_detected_time_ > cfg.lost_retry_timeout)
@@ -152,8 +182,9 @@ MissionOutput MissionStateMachine::tick(bool detected, double dist, double alt, 
                     if (alt < cfg.retry_alt - 0.05)
                     {
                         reacquire_climbed_ = true;
-                        out.climb_to_safe = true;
+                        reacquire_reached_safe_ = false;
                         enter_time_ = now;
+                        out.climb_to_safe = true;
                         out.log = "重捕超时,爬升到安全高度继续搜索";
                     }
                     else
@@ -164,22 +195,30 @@ MissionOutput MissionStateMachine::tick(bool detected, double dist, double alt, 
                     }
                 }
             }
-            else
+            else if (!reacquire_reached_safe_)
             {
-                if (alt_reached && (now - enter_time_) > cfg.lost_retry_timeout)
-                {
-                    out.result = MissionResult::DONE;
-                    out.error = true;
-                    out.log = "重新捕获失败,转安全降落";
-                }
-                else if (now - enter_time_ > cfg.lost_retry_timeout + 5.0)
+                // 已请求爬升但还没到位：用独立爬升超时，不要求 alt_reached
+                if (cfg.reacquire_climb_timeout > 0.0 &&
+                    (now - enter_time_) > cfg.reacquire_climb_timeout)
                 {
                     out.result = MissionResult::DONE;
                     out.error = true;
                     out.log = "爬升重捕超时,转安全降落";
                 }
             }
+            else
+            {
+                // 到达安全高度后固定搜索 lost_retry_timeout 秒；
+                // 期间即使偶尔检测到但不满足连续确认帧，也按 enter_time_ 到期退出。
+                if ((now - enter_time_) > cfg.lost_retry_timeout)
+                {
+                    out.result = MissionResult::DONE;
+                    out.error = true;
+                    out.log = "重新捕获失败,转安全降落";
+                }
+            }
             break;
+        }
         case State::RESEARCH:
             if(detected)
             {
@@ -212,6 +251,7 @@ MissionOutput MissionStateMachine::tick(bool detected, double dist, double alt, 
                 }
                 break;
             }
+            update_dist_sample(dist, sample_id);
             // 实际高度有少量稳态误差,允许到 land_alt 上方 5cm 就认为到位;
             // 节点层同时把目标高度钳在 land_alt,不会继续往下压。
             if(alt <= cfg.land_alt + 0.05)
@@ -242,18 +282,35 @@ MissionOutput MissionStateMachine::tick(bool detected, double dist, double alt, 
                 }
                 break;
             }
+            update_dist_sample(dist, sample_id);
             // 先低空稳定保持一小段时间;到点且水平误差仍在阈值内才进入末段下降。
             // 这样末段下降前确认视觉稳定,而不是一进入 HOLD 就急着往板面压。
-            if(cfg.final_descent && cfg.hold_duration > 0.0 && el > cfg.hold_duration &&
-               median_dist() < cfg.arrive_dist)
+            // 中值窗口必须在 DESCENDING/HOLD 也持续更新，否则会用下降前的旧值
+            // 误判低空误差；同时增加 hold_timeout，避免误差持续偏大时无限悬停。
+            if(cfg.final_descent && cfg.hold_duration > 0.0)
             {
-                set(State::FINAL_DESCENT, now);
-                out.descend = true;
-                out.servo = true;
-                out.log = "低空跟踪稳定,开始末段下降";
+                if(el > cfg.hold_duration && median_dist() < cfg.arrive_dist)
+                {
+                    set(State::FINAL_DESCENT, now);
+                    out.descend = true;
+                    out.servo = true;
+                    out.log = "低空跟踪稳定,开始末段下降";
+                }
+                else if(el > cfg.hold_duration && cfg.hold_timeout > 0.0 &&
+                        el > cfg.hold_timeout)
+                {
+                    out.result = MissionResult::DONE;
+                    out.error = true;
+                    out.log = "低空保持超时,误差仍未稳定,转安全降落";
+                }
+                else
+                {
+                    out.servo = true;
+                }
             }
             else
             {
+                // hold_duration=0 或 final_descent=false 表示有意永久低空保持跟踪
                 out.servo = true;
             }
             break;

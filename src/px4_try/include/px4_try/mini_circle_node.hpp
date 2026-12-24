@@ -31,7 +31,8 @@ private:
     // tick 流水线:心跳 -> 标记获取 -> 视觉推进 -> 目标更新 -> 飞行状态机 -> 周期指令 -> 发轨迹点
     void tick();
 
-    void marker_get();          // TF 转换 + 新鲜度判定
+    void marker_get();          // 新鲜度判定(视觉帧的 TF 转换与滤波更新在图像回调里做)
+    void handle_marker_pose(const geometry_msgs::msg::PoseStamped & msg);  // 图像回调: TF + 滤波更新
     bool odom_fresh() const;    // 里程计看门狗:距上一帧超过 odom_stale_timeout_ 就返回 false
     void report_landing_error();
     px4_try::Pose2D pose2d() const;
@@ -97,8 +98,7 @@ private:
     bool servo_started_ = false;                                                                // 本次任务是否已进入伺服
     double servo_start_time_ = 0.0;                                                             // 首次进入伺服的时刻
     double servo_start_x_ = 0.0, servo_start_y_ = 0.0;                                           // 启动平滑的起始水平位置
-    uint32_t detection_seq_ = 0;                                                                // 检测频率
-    uint32_t last_servo_seq_ = 0;                                                               //上一次喂给servo的序列号
+    uint32_t detection_seq_ = 0;                                                                // 检测帧序号(每帧有效视觉+1)
 
     double last_cmd_sec_ = 0.0;          // 周期指令节流
     double last_disarm_sec_ = 0.0;       // 触地上锁指令节流
