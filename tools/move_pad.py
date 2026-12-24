@@ -1,56 +1,88 @@
 #!/usr/bin/env python3
-"""让 aruco_pad 沿圆周匀速运动,用于动态目标实验
+"""动态目标启动脚本（默认驱动带固定 ArUco 板的官方 turtlebot3_waffle 差速小车）
 
-默认圆心 (1.01, 2.60)、半径 0.25m。4.0m 高度下视场半宽 2.31m,
-圆周最远点板外缘 2.12m,余量 0.19m。
+默认行为：
+  发布 /cmd_vel，让小车以 v=0.15 m/s、omega=0.30 rad/s 逆时针绕圈（半径 0.50 m）。
+  ArUco 板已通过 SDF 刚接在 turtlebot3_waffle_aruco 的 base_link 上，本脚本不再移动它。
+  世界需使用 car_circle.world（run_sim.sh --headless --car 或 run_sim.sh --car）。
 
-用法:
-    python3 ~/px4_ws/tools/move_pad.py
-    python3 ~/px4_ws/tools/move_pad.py --ros-args -p speed:=0.2 -p radius:=0.2
+旧静态板模式（保留兼容）：
+  python3 ~/px4_ws/tools/move_pad.py --ros-args -p mode:=pad
+  仍通过 /gazebo/set_entity_state 瞬移 aruco_pad。
 
-注意: 退出时标记停在当前位置,不会回到起点。重启仿真恢复。
+用法：
+    move_pad
+    python3 ~/px4_ws/tools/move_pad.py --ros-args -p speed:=0.15 -p radius:=0.50
+    python3 ~/px4_ws/tools/move_pad.py --ros-args -p mode:=pad
+
+退出时：
+  cart 模式会先发零速度让小车停下；
+  pad 模式标记停在当前位置，不会回到起点。
 """
 import math
+import signal
 
 import rclpy
 from rclpy.node import Node
-from gazebo_msgs.srv import SetEntityState
+from geometry_msgs.msg import Pose, Twist
 from gazebo_msgs.msg import EntityState
-from geometry_msgs.msg import Pose
+from gazebo_msgs.srv import SetEntityState
 
 
 class MovePad(Node):
     def __init__(self):
         super().__init__('move_pad')
 
+        self.declare_parameter('mode', 'cart')      # cart | pad
         self.declare_parameter('center_x', 1.01)
         self.declare_parameter('center_y', 2.60)
         self.declare_parameter('z', 0.06)
-        self.declare_parameter('radius', 0.25)
-        self.declare_parameter('speed', 0.15)    # m/s,线速度
-        self.declare_parameter('rate', 20.0)    # 更新频率 Hz
+        self.declare_parameter('radius', 0.50)
+        self.declare_parameter('speed', 0.15)       # m/s, 线速度
+        self.declare_parameter('rate', 20.0)        # 更新频率 Hz
+        self.declare_parameter('cmd_topic', '/cmd_vel')
 
-        self.cx = self.get_parameter('center_x').value
-        self.cy = self.get_parameter('center_y').value
-        self.z = self.get_parameter('z').value
-        self.r = self.get_parameter('radius').value
-        self.speed = self.get_parameter('speed').value
-        rate = self.get_parameter('rate').value
-
-        self.cli = self.create_client(SetEntityState, '/gazebo/set_entity_state')
-        while not self.cli.wait_for_service(timeout_sec=1.0):
-            self.get_logger().info('等待 /gazebo/set_entity_state ...')
+        self.mode = str(self.get_parameter('mode').value).lower()
+        self.cx = float(self.get_parameter('center_x').value)
+        self.cy = float(self.get_parameter('center_y').value)
+        self.z = float(self.get_parameter('z').value)
+        self.r = float(self.get_parameter('radius').value)
+        self.speed = float(self.get_parameter('speed').value)
+        rate = float(self.get_parameter('rate').value)
+        topic = self.get_parameter('cmd_topic').value
 
         self.omega = self.speed / self.r
-        self.period = 2.0 * math.pi / self.omega
-        self.t0 = self.get_clock().now().nanoseconds * 1e-9
-        self.timer = self.create_timer(1.0 / rate, self.tick)
+        self.period = (
+            2.0 * math.pi / self.omega if abs(self.omega) > 1e-9 else float('inf')
+        )
 
-        self.get_logger().info(
-            f'圆心 ({self.cx:.2f}, {self.cy:.2f}) 半径 {self.r:.2f} m, '
-            f'速度 {self.speed:.2f} m/s, 一圈 {self.period:.1f} s')
+        if self.mode == 'cart':
+            self.pub = self.create_publisher(Twist, topic, 10)
+            self.timer = self.create_timer(1.0 / rate, self.tick_cart)
+            self.get_logger().info(
+                f'驱动 turtlebot3_waffle（带固定 ArUco 板）: 发布 {topic}, '
+                f'v={self.speed:.3f} m/s, R={self.r:.3f} m, '
+                f'omega={self.omega:.3f} rad/s, 一圈 {self.period:.2f} s')
+        elif self.mode == 'pad':
+            self.cli = self.create_client(SetEntityState, '/gazebo/set_entity_state')
+            while not self.cli.wait_for_service(timeout_sec=1.0):
+                self.get_logger().info('等待 /gazebo/set_entity_state ...')
+            self.t0 = self.get_clock().now().nanoseconds * 1e-9
+            self.timer = self.create_timer(1.0 / rate, self.tick_pad)
+            self.get_logger().info(
+                f'瞬移 aruco_pad: 圆心 ({self.cx:.2f}, {self.cy:.2f}) '
+                f'半径 {self.r:.2f} m, 速度 {self.speed:.2f} m/s, '
+                f'一圈 {self.period:.1f} s')
+        else:
+            raise ValueError(f'未知 mode: {self.mode!r}，应为 cart 或 pad')
 
-    def tick(self):
+    def tick_cart(self):
+        msg = Twist()
+        msg.linear.x = self.speed
+        msg.angular.z = self.omega
+        self.pub.publish(msg)
+
+    def tick_pad(self):
         t = self.get_clock().now().nanoseconds * 1e-9 - self.t0
         th = self.omega * t
 
@@ -65,14 +97,28 @@ class MovePad(Node):
         req.state.reference_frame = 'world'
         self.cli.call_async(req)
 
+    def stop_cart(self):
+        if self.mode == 'cart':
+            self.pub.publish(Twist())
+
 
 def main():
     rclpy.init()
     node = MovePad()
+
+    def _on_signal(signum, frame):
+        raise KeyboardInterrupt
+
+    signal.signal(signal.SIGTERM, _on_signal)
+    signal.signal(signal.SIGINT, _on_signal)
     try:
         rclpy.spin(node)
     except KeyboardInterrupt:
         pass
+
+    node.stop_cart()
+    for _ in range(5):
+        rclpy.spin_once(node, timeout_sec=0.02)
     node.destroy_node()
     rclpy.shutdown()
 

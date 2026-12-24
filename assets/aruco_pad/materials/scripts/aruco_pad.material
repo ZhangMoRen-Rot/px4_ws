@@ -7,7 +7,7 @@ material ArucoPad/Marker
             lighting off
             texture_unit
             {
-                texture aruco_marker_0.png
+                texture aruco_marker_hybrid.png
             }
         }
     }

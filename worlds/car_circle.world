@@ -1,0 +1,39 @@
+<?xml version="1.0" ?>
+<sdf version="1.5">
+  <world name="default">
+    <include>
+      <uri>model://sun</uri>
+    </include>
+    <include>
+      <uri>model://ground_plane</uri>
+    </include>
+    <include>
+      <uri>model://asphalt_plane</uri>
+    </include>
+
+    <!-- 动态目标：官方 TurtleBot3 Waffle 模型副本 + 刚接在 base_link 顶部的 ArUco 板
+         （model://turtlebot3_waffle_aruco，外观/动力学/传感器保持官方内容）。
+         初始位姿在圆周右端点 (1.51, 2.60)，朝 +y（yaw=90°）。
+         指令 v=0.15m/s、omega=0.60rad/s，沿逆时针做圆周运动。
+         实例名仍为 turtlebot3_waffle，分析脚本真值不变。 -->
+    <include>
+      <uri>model://turtlebot3_waffle_aruco</uri>
+      <name>turtlebot3_waffle</name>
+      <pose>1.51 2.60 0.05 0 0 1.5708</pose>
+    </include>
+    <physics name='default_physics' default='0' type='ode'>
+      <max_step_size>0.004</max_step_size>
+      <real_time_factor>1</real_time_factor>
+      <real_time_update_rate>250</real_time_update_rate>
+    </physics>
+
+    <plugin name="gazebo_ros_init" filename="libgazebo_ros_init.so"/>
+
+    <plugin name="gazebo_ros_state" filename="libgazebo_ros_state.so">
+      <ros>
+        <namespace>/gazebo</namespace>
+      </ros>
+      <update_rate>30.0</update_rate>
+    </plugin>
+  </world>
+</sdf>

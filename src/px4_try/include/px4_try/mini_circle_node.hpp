@@ -10,6 +10,7 @@
 #include "px4_msgs/msg/vehicle_command.hpp"
 #include "px4_msgs/msg/offboard_control_mode.hpp"
 #include "px4_msgs/msg/vehicle_status.hpp"
+#include "px4_msgs/msg/vehicle_land_detected.hpp"
 #include "px4_msgs/msg/trajectory_setpoint.hpp"
 
 #include "tf2_ros/buffer.h"
@@ -48,6 +49,7 @@ private:
 
     rclcpp::Subscription<px4_msgs::msg::VehicleOdometry>::SharedPtr odom_sub_;
     rclcpp::Subscription<px4_msgs::msg::VehicleStatus>::SharedPtr status_sub_;
+    rclcpp::Subscription<px4_msgs::msg::VehicleLandDetected>::SharedPtr land_detected_sub_;
     rclcpp::Subscription<geometry_msgs::msg::PoseStamped>::SharedPtr aruco_sub_;
 
     std::shared_ptr<tf2_ros::Buffer> tf_buffer_;
@@ -56,6 +58,7 @@ private:
     rclcpp::TimerBase::SharedPtr timer_;
 
     px4_msgs::msg::VehicleStatus status_;
+    px4_msgs::msg::VehicleLandDetected land_detected_;
     px4_msgs::msg::VehicleOdometry odom_;
 
     // 纯逻辑:状态机与伺服,零 ROS 依赖
@@ -65,21 +68,28 @@ private:
     px4_try::MissionConfig mission_cfg_;
 
     bool has_odom_ = false, has_status_ = false, ground_set_ = false, marker_detected_ = false;
+    bool has_land_detected_ = false;
     bool mission_done_ = false, mission_failed_ = false;
     double ground_z_ = 0.0, start_x_ = 0.0, start_y_ = 0.0;                                     // 任务开始时的起点位置
-    double tx_ = 0.0, ty_ = 0.0, tz_ = 0.0, t_vx_ = 0.0, t_vy_ = 0.0;                           // 目标位置,由视觉伺服输出
+    double tx_ = 0.0, ty_ = 0.0, tz_ = 0.0, t_vx_ = 0.0, t_vy_ = 0.0, t_ax_ = 0.0, t_ay_ = 0.0;  // 目标位置/速度/加速度,由视觉伺服输出
     double marker_dx_ = 0.0, marker_dy_ = 0.0;                                                  // base_link 下标记偏移(FRD:y 朝右)  机体系下的偏移
     double marker_wx_ = 0.0, marker_wy_ = 0.0;                                                  // 世界系下的位置坐标
     bool has_marker_ = false, landing_reported_ = false;
+    double handoff_error_m_ = -1.0;                                                             // 转 PX4 LAND 时的水平误差,用于落点校验
+    bool handoff_captured_ = false;
     double marker_stale_timeout_ = 0.5;                                                         // 标记超过这么久没新消息就认为丢失
     double odom_stale_timeout_ = 0.5;                                                           // 里程计断流阈值(s),超过就冻结任务决策(见 tick 里的看门狗)
     double odom_lost_land_timeout_ = 3.0;                                                       // 断流超过这么久就放弃等待,强制降落
     bool odom_lost_ = false;                                                                    // 当前是否处于断流中;只用于"恢复的第一拍"做一次 rebase
     double target_altitude_ = 3.0;                                                              // 目标高度
+    double target_yaw_ = 0.0;                                                                   // 期望偏航角(NED, 机头跟小车速度方向)
+    double target_yawspeed_ = 0.0;                                                              // 期望偏航角速度前馈(NED z, rad/s)
+    bool has_target_yaw_ = false;                                                               // 是否已经开始输出偏航目标
     uint32_t detection_seq_ = 0;                                                                // 检测频率
     uint32_t last_servo_seq_ = 0;                                                               //上一次喂给servo的序列号
 
     double last_cmd_sec_ = 0.0;          // 周期指令节流
+    double last_disarm_sec_ = 0.0;       // 触地上锁指令节流
     double last_tick_sec_ = 0.0;         // 上一拍 tick 的时刻,用来算真实周期(下降速度按它积分)
     int last_try_cout_ = 0;            // 上次打印的尝试次数,避免重复打印
     bool alt_reached_ = false;        // 当前高度是否达到目标高度,用于升高后再给一段时间来捕获标记

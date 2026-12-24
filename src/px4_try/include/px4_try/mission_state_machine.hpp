@@ -16,34 +16,40 @@ struct MissionOutput {
 struct MissionConfig{
     double search_timeout = 5.0;    //每个高度的搜索窗口,超时则升高重试;重试用完仍没找到则任务失败
     double arrive_dist = 0.1;       // 对准误差小于arrive_dist时认为对准成功
+    double align_hold_time = 2.0;   // 连续稳定对准这么久才开始下降,防止单帧偶然满足阈值
     double align_timeout = 20.0;    //对准超时,误差仍大于arrive_dist则任务失败
     double lost_timeout = 3.0;      //标记丢失后,在lost_timeout内重新捕获则继续任务,否则任务失败
     double retry_height = 0.5;      // 每次升高时的高度增量
     int max_retries = 3;            // 超过最大重试次数则任务失败
     double research_timeout = 1.0;  //到位后在这一高度上搜索的时长,不含爬升时间
     double descend_rate = 0.3;      //下降速度(m/s)
-    double land_alt = 1.2;          //低于这个高度且对准完成就交给PX4落地
-    double descent_timeout = 20.0;  //下降阶段兜底超时 
-    double hold_duration = 20.0;   //降低到land_alt后,在该高度上跟踪多久后开始下降(s)
+    double land_alt = 1.2;          // 下降到这个可见高度后停止下降,转入低空保持跟踪
+    double descent_timeout = 20.0;  // 下降阶段兜底超时
+    double hold_duration = 2.0;    // 低空保持跟踪多久后进入末段下降;0表示一直保持,不自动落地
+    bool final_descent = true;     // 是否在低空保持后继续末段下降,一直跟到接近板面再交 PX4 LAND
+    double final_descend_rate = 0.2;   // 末段下降速度(m/s),比高空下降更慢
+    double touchdown_alt = 0.20;   // 末段降到这个高度(m,相对起飞地面)交给 PX4 LAND 触地
+    double final_lost_timeout = 0.5;   // 末段丢失视觉后继续盲降的容忍时间(s)
+    double final_descent_timeout = 15.0; // 末段下降兜底超时(s)
 };
 // SEARCHING --搜索超时--> RESEARCH(升高) --到位--> 在 RESEARCH 里重新计满窗口
 // TRACKING <-> LOST;DONE / FAILED 由本状态机返回
 // LANDING 由外部(飞行状态机)切入,本状态机不再推进
 class MissionStateMachine {
 public:
-    enum class State { SEARCHING, TRACKING, DESCENDING, HOLD, RESEARCH, LOST, LANDING};
+    enum class State { SEARCHING, TRACKING, DESCENDING, HOLD, FINAL_DESCENT, RESEARCH, LOST, LANDING};
 
     // 输入:本拍是否检测到标记、到标记的水平距离(m)、离地高度(m),当前时间(秒)、
     //      检测序号、是否已到达目标高度(由节点层算好传入)
-    MissionOutput tick(bool detected, double dist, double alt, double now, 
-        uint32_t sample_id, bool alt_reached, const MissionConfig& cfg);
+    MissionOutput tick(bool detected, double dist, double alt, double now,
+        uint32_t sample_id, bool alt_reached, bool contact, const MissionConfig& cfg);
 
     // 外部强制切状态(飞行状态机开始/结束任务时用)
     void set(State s, double now);
     // 数据断流恢复后调用:当前观察窗口从此刻重算,断流时长不计入超时预算。
     // 没有这一步的话,断流 6 秒恢复后 el 直接跳 6 秒,搜索窗口(5s)会立刻
     // 判成"搜索超时"去升高,而那段时间画面根本没在推进,纯属误判。
-    void rebase(double now) { enter_time_ = now; }
+    void rebase(double now) { enter_time_ = now; aligning_ = false; }
     State state() const { return state_; };
 
 private:
@@ -55,6 +61,8 @@ private:
     double dist_buf_[3] = {0.0, 0.0, 0.0};      //滤波3值
     int dist_n_ = 0;                            //
     double enter_time_ = 0.0;                   //当前观察窗口的起点
+    double align_start_time_ = 0.0;             //连续满足对准误差阈值的起点
+    bool aligning_ = false;                     //是否正在累计稳定对准时间
     int try_count_ = 0;                         //已升高次数,只在 SEARCHING / RESEARCH 的超时分支递增
     bool reached_edge_ = false;                 //上一拍是否已到位,用于检测上升沿
     double last_detected_time_ = 0.0;           //最后一次检测到标记的时刻                

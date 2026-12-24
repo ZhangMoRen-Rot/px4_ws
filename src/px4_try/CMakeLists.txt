@@ -36,7 +36,15 @@ target_include_directories(mini_circle PRIVATE include)
 ament_target_dependencies(mini_circle rclcpp sensor_msgs geometry_msgs tf2_ros tf2_geometry_msgs px4_msgs)
 install(TARGETS mini_circle DESTINATION lib/${PROJECT_NAME})
 
-add_executable(aruco_detector src/aruco_detector.cpp)
+add_executable(aruco_detector
+  src/aruco_detector.cpp
+  third_party/aruco2/aruco2.cpp
+  third_party/aruco2/aruco2_fractal.cpp
+  third_party/aruco2/aruco_dictionary.cpp
+  third_party/aruco2/opencl_kernels_aruco2.cpp
+)
+target_include_directories(aruco_detector PRIVATE third_party/aruco2)
+set_target_properties(aruco_detector PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON)
 ament_target_dependencies(aruco_detector rclcpp sensor_msgs geometry_msgs tf2)
 target_link_libraries(aruco_detector ${OpenCV_LIBS})
 install(TARGETS aruco_detector DESTINATION lib/${PROJECT_NAME})

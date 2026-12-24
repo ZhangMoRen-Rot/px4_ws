@@ -20,7 +20,7 @@ struct Offset2D {
 
 // NED 目标点
 struct Target {
-    double tx, ty, tz, t_vx, t_vy;
+    double tx, ty, tz, t_vx, t_vy, t_ax, t_ay;
 };
 
 // 视觉伺服:标记世界坐标 -> NED 目标点。
@@ -29,28 +29,45 @@ struct Target {
 class VisionServo {
 public:
     static constexpr double kMaxStep = 0.35;   // 每次领跑的最大距离(m)
-    // 预测提前量(s)。它应该等于"从曝光到飞控响应"的整条链路延迟:
-    //   相机 15Hz(66ms) + 检测(~15ms) + tick 周期(最多 100ms) + PX4 位置环(200~300ms)
-    //   ≈ 0.38~0.48s,取 0.3 略保守。
-    // 原来取 1.0s 是"静止目标"时代的假设,对绕圈运动的停机坪问题很大:
-    // 停机坪 r=0.25m、v=0.15m/s、一圈 10.5s,1 秒就转过 34.4 度,
-    // 线性外推点落在圆外,且切向前领 15.0cm、径向朝外 4.2cm,
-    // 加起来目标点离停机坪 15.6cm,比 arrive_dist(10cm) 还大。
-    // 实测(2026-12-10):tau 从 0 扫到 0.6s,设定点偏差只改善 0.3cm,
-    // 说明当前链路延迟不是主要误差源,保持 0。
-    static constexpr double kPredictTime = 0;
+    // 预测提前量(s)。位置目标按 KF 速度沿切线向前领一点，补偿"采样+tick+PX4 响应"
+    // 造成的切向滞后；速度/加速度前馈不在这里改。
+    // 当前圆周 r=0.25m、v=0.15m/s：tau=0.15s 时切向提前约 2.25cm（约 5.1°）。
+    // 单变量仿真 1223_1439 结果：切向滞后从 3.44cm 降到 2.06cm，但径向偏外从
+    // 2.27cm 恶化到 4.36cm，总误差中位 4.65cm -> 5.06cm，故暂时关闭预测(0.0)。
+    static constexpr double kPredictTime = 0.0;
 
-    // ---- 速度滤波器选择 ----
-    // false: 一阶低通(旧实现),只有一个状态(速度),靠遗忘来平滑,必然带相位滞后。
-    // true : α-β 滤波,两个状态(位置+速度),predict/update 两步,
-    //        能区分"测量噪声"和"真实运动",同噪声下滞后更小。
-    // 实测(1210_2136 离线,对 Gazebo 真速度):
-    //   一阶低通 a=0.25 : 误差中位 0.051 m/s, 95% 0.148, cos 0.974
-    //   α-β a=.5 b=.12  : 误差中位 0.041 m/s, 95% 0.115, cos 0.980  <- 全面更优
+    // ---- 滤波器选择 ----
+    // true: 6 状态匀加速卡尔曼(KF)，状态 [px,py,vx,vy,ax,ay]。
+    //       离线 4 组 bag 扫描：q_jerk≈0.01 处加速度向量 RMSE 最低，
+    //       q 再大方向滞后略小但加速度噪声 P95 明显增大。
+    static constexpr bool kUseKalman = true;
+    // false 时回退到旧实现：α-β-γ 或一阶低通（仅作对照/回退用）。
     static constexpr bool kUseAlphaBeta = true;
     static constexpr double kAlpha = 0.25;        // 一阶低通系数(仅 kUseAlphaBeta=false 时用)
     static constexpr double kAbAlpha = 0.5;       // α-β 的位置修正增益
     static constexpr double kAbBeta = 0.12;       // α-β 的速度修正增益
+    // α-β-γ 的加速度修正增益。约定 acc += kAbGamma * r / (dt*dt)（不是 2γ/dt²）。
+    // 离线回放(1212_1156, 实测 dt≈67.6ms): γ=0 相位滞后 9.76°；
+    // γ=0.008 滞后 1.79°、速度误差中位 0.0298→0.0263 m/s，代价是速度幅值过冲 ~12%。
+    static constexpr double kAbGamma = 0.008;
+
+    // ---- 6 状态 CA-KF 参数（离线数学/数据扫描结果）----
+    // 模型：匀加速 F；Q 为连续白 jerk 离散化；位置测量 R=σ²I。
+    // 原始视觉位置噪声 σ≈1.7cm，取 2cm；q_jerk=0.01 为加速度向量 RMSE 最低点附近；
+    // gate=9.21 为 2 自由度卡方 99%；连续拒绝 3 次用当前测量重初始化，避免门限锁死。
+    static constexpr double kKfQJerk = 0.01;      // 连续白 jerk 谱密度
+    static constexpr double kKfRStd = 0.02;       // 位置测量噪声标准差(m)
+    static constexpr double kKfGate = 9.21;       // 新息 NIS 门限
+    static constexpr int kKfRecover = 3;          // 连续拒绝达到此次数后重初始化
+    static constexpr double kKfInitP = 1.0;       // 初始速度/加速度方差
+
+    // 前馈加速度相位超前时间(s)。KF 的加速度估计仍落后真实向心加速度约 0.7s；
+    // 对圆周/转向运动，用 |a|/|v| 估计转向角速度，并按 cross(v,a) 的符号把加速度向量
+    // 向前旋转 omega*tau。它不改变加速度幅值，只在速度/加速度都明显且近似垂直时启用，
+    // 目标是减小前馈方向滞后，而不是替代 KF。设为 0 可关闭做 A/B 对照。
+    // 离线三组 bag 扫描：tau=0.5~0.7 时加速度方向误差约 24°->13~15°、向量 RMSE 降约 20~25%，
+    // P95 在 0.5~0.6 最小，取 0.6s。
+    static constexpr double kAccPhaseLead = 0.6;
 
     // 速度估计的硬上限(m/s)。停机坪真实速度恒为 0.15 m/s,
     // 任何超过这个值的估计都必然是差分错误,不能传给飞控。
@@ -59,12 +76,22 @@ public:
     Target step(const Pose2D& odom, const Offset& marker, const Offset2D& marker_world,
                 double marker_stamp, double now, bool new_sample, double ground_z, double alt);
 private:
+    void kf_init(double zx, double zy);
+    void kf_update(double zx, double zy, double dt);
+
     bool has_prev_ = false;
     double wx_ = 0.0, wy_ = 0.0;            // 最新一次有效的标记世界位置(NED)
     double vx_f_ = 0.0, vy_f_ = 0.0;        // 滤波后的速度
-    double fx_ = 0.0, fy_ = 0.0;            // α-β 滤波后的位置(仅 kUseAlphaBeta)
+    double fx_ = 0.0, fy_ = 0.0;            // 滤波后的位置(ABG 或 KF)
+    double ax_f_ = 0.0, ay_f_ = 0.0;        // 滤波后的加速度(ABG 或 KF)
     double pret_mw_x_ = 0.0, pret_mw_y_ = 0.0;// 上一次差分用的世界位置
     double last_stamp_ = 0.0;               // 上一次标记时间戳
+
+    // 6 状态 CA-KF: [px, py, vx, vy, ax, ay] (NED)
+    bool kf_initialized_ = false;
+    double kf_x_[6] = {0.0, 0.0, 0.0, 0.0, 0.0, 0.0};
+    double kf_P_[6][6] = {};
+    int kf_reject_streak_ = 0;
 };
 
 } // namespace px4_try

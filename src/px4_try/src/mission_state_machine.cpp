@@ -6,6 +6,7 @@ void MissionStateMachine::set(State s, double now)
 {
     state_ = s;
     enter_time_ = now;
+    aligning_ = false;
 }
 double MissionStateMachine::median_dist() const
 {
@@ -18,7 +19,7 @@ double MissionStateMachine::median_dist() const
     return z;
 }
 
-MissionOutput MissionStateMachine::tick(bool detected, double dist, double alt, double now, uint32_t sample_id, bool alt_reached,const MissionConfig& cfg)
+MissionOutput MissionStateMachine::tick(bool detected, double dist, double alt, double now, uint32_t sample_id, bool alt_reached, bool contact, const MissionConfig& cfg)
 {
     MissionOutput out;
     if(state_ == State::RESEARCH && alt_reached && !reached_edge_) enter_time_ = now;  //上升沿触发
@@ -70,15 +71,29 @@ MissionOutput MissionStateMachine::tick(bool detected, double dist, double alt, 
                 out.servo = true;
                 if (median_dist() < cfg.arrive_dist)
                 {
-                    //set(State::DESCENDING, now);
-                    //out.log = "已经对准,暂时不下降";
-                    enter_time_ = now;                       //对准成功,但不下降,只是重置计时器,让对准窗口重新计时
+                    // 连续稳定在误差阈值内才下降:单帧/单次中值偶然满足阈值不触发,
+                    // 避免跟踪目标还在摆动时过早降低高度。
+                    if (!aligning_)
+                    {
+                        aligning_ = true;
+                        align_start_time_ = now;
+                    }
+                    else if (now - align_start_time_ >= cfg.align_hold_time)
+                    {
+                        set(State::DESCENDING, now);
+                        out.descend = true;
+                        out.servo = true;
+                        out.log = "跟踪稳定,开始下降并保持跟踪";
+                    }
                 }
-                else if (el > cfg.align_timeout)
+                else
                 {
-                    //out.result = MissionResult::FAILED;
-                    //out.error = true;
-                    out.log = "对准超时,误差仍大于 0.1m";
+                    aligning_ = false;
+                    if (el > cfg.align_timeout)
+                    {
+                        out.log = "对准超时,误差仍大于 0.1m";
+                        enter_time_ = now;   //每 20s 提示一次,避免 10Hz 刷屏
+                    }
                 }
             }
             break;
@@ -119,11 +134,13 @@ MissionOutput MissionStateMachine::tick(bool detected, double dist, double alt, 
             }
             break;
         case State::DESCENDING:
-            if(alt < cfg.land_alt)
+            // 实际高度有少量稳态误差,允许到 land_alt 上方 5cm 就认为到位;
+            // 节点层同时把目标高度钳在 land_alt,不会继续往下压。
+            if(alt <= cfg.land_alt + 0.05)
             {
                 set(State::HOLD, now);
                 out.servo = true;
-                out.log = "到达保持高度,开始稳定跟踪";
+                out.log = "到达可见高度,保持低空跟踪";
             }
             else if(!detected)
             {
@@ -147,11 +164,15 @@ MissionOutput MissionStateMachine::tick(bool detected, double dist, double alt, 
             }
             break;
         case State::HOLD:
-            if(el > cfg.hold_duration)
+            // 先低空稳定保持一小段时间;到点且水平误差仍在阈值内才进入末段下降。
+            // 这样末段下降前确认视觉稳定,而不是一进入 HOLD 就急着往板面压。
+            if(cfg.final_descent && cfg.hold_duration > 0.0 && el > cfg.hold_duration &&
+               detected && median_dist() < cfg.arrive_dist)
             {
-                out.result = MissionResult::DONE;
+                set(State::FINAL_DESCENT, now);
+                out.descend = true;
                 out.servo = true;
-                out.log = "低空跟踪稳定,降落";
+                out.log = "低空跟踪稳定,开始末段下降";
             }
             else if(!detected)
             {
@@ -164,6 +185,47 @@ MissionOutput MissionStateMachine::tick(bool detected, double dist, double alt, 
             }
             else
             {
+                out.servo = true;
+            }
+            break;
+        case State::FINAL_DESCENT:
+            // 末段继续跟踪下降到接近板面;检测到触地或到达 touchdown_alt 后
+            // 返回 DONE,由飞行状态机切 LAND 交给 PX4 完成触地上锁。
+            if(contact)
+            {
+                out.result = MissionResult::DONE;
+                out.servo = detected;
+                out.log = "末段检测到触地,转 PX4 LAND";
+            }
+            else if(alt <= cfg.touchdown_alt + 0.05)
+            {
+                out.result = MissionResult::DONE;
+                out.servo = true;
+                out.log = "到达末段高度,转 PX4 LAND";
+            }
+            else if(!detected)
+            {
+                if(now - last_detected_time_ > cfg.final_lost_timeout)
+                {
+                    out.result = MissionResult::DONE;
+                    out.error = true;
+                    out.log = "末段丢失视觉,就地转 PX4 LAND";
+                }
+                else
+                {
+                    // 短时丢帧:保持最后目标水平位置,继续慢速下降
+                    out.descend = true;
+                }
+            }
+            else if(el > cfg.final_descent_timeout)
+            {
+                out.result = MissionResult::DONE;
+                out.error = true;
+                out.log = "末段下降超时,就地转 PX4 LAND";
+            }
+            else
+            {
+                out.descend = true;
                 out.servo = true;
             }
             break;

@@ -27,6 +27,66 @@ def generate_launch_description():
         description="到达目标点的距离阈值"
     )
     arrive_dist = LaunchConfiguration('arrive_dist')
+    align_hold_time_arg = DeclareLaunchArgument(
+        "align_hold_time",
+        default_value='2.0',
+        description="连续稳定对准多久后才开始下降(s)"
+    )
+    align_hold_time = LaunchConfiguration('align_hold_time')
+    descend_rate_arg = DeclareLaunchArgument(
+        "descend_rate",
+        default_value='0.3',
+        description="下降速度(m/s),下降时仍保持视觉跟踪"
+    )
+    descend_rate = LaunchConfiguration('descend_rate')
+    land_alt_arg = DeclareLaunchArgument(
+        "land_alt",
+        default_value='1.2',
+        description="下降到该可见高度后停止下降并保持低空跟踪(m)"
+    )
+    land_alt = LaunchConfiguration('land_alt')
+    descent_timeout_arg = DeclareLaunchArgument(
+        "descent_timeout",
+        default_value='20.0',
+        description="下降阶段超时(s)"
+    )
+    descent_timeout = LaunchConfiguration('descent_timeout')
+    hold_duration_arg = DeclareLaunchArgument(
+        "hold_duration",
+        default_value='2.0',
+        description="低空保持跟踪多久后开始末段下降(s);0表示一直保持跟踪"
+    )
+    hold_duration = LaunchConfiguration('hold_duration')
+    final_descent_arg = DeclareLaunchArgument(
+        "final_descent",
+        default_value='true',
+        description="是否在低空保持后继续末段下降到近板面"
+    )
+    final_descent = LaunchConfiguration('final_descent')
+    final_descend_rate_arg = DeclareLaunchArgument(
+        "final_descend_rate",
+        default_value='0.2',
+        description="末段下降速度(m/s)"
+    )
+    final_descend_rate = LaunchConfiguration('final_descend_rate')
+    touchdown_alt_arg = DeclareLaunchArgument(
+        "touchdown_alt",
+        default_value='0.20',
+        description="末段下降到该高度后转 PX4 LAND(m,相对起飞地面)"
+    )
+    touchdown_alt = LaunchConfiguration('touchdown_alt')
+    final_lost_timeout_arg = DeclareLaunchArgument(
+        "final_lost_timeout",
+        default_value='0.5',
+        description="末段丢视觉后继续盲降的容忍时间(s)"
+    )
+    final_lost_timeout = LaunchConfiguration('final_lost_timeout')
+    final_descent_timeout_arg = DeclareLaunchArgument(
+        "final_descent_timeout",
+        default_value='15.0',
+        description="末段下降超时(s)"
+    )
+    final_descent_timeout = LaunchConfiguration('final_descent_timeout')
     marker_stale_timeout_arg = DeclareLaunchArgument(
         "marker_stale_timeout",
         default_value='0.5',
@@ -56,6 +116,16 @@ def generate_launch_description():
     return LaunchDescription([
         altitude_arg,
         arrive_dist_arg,
+        align_hold_time_arg,
+        descend_rate_arg,
+        land_alt_arg,
+        descent_timeout_arg,
+        hold_duration_arg,
+        final_descent_arg,
+        final_descend_rate_arg,
+        touchdown_alt_arg,
+        final_lost_timeout_arg,
+        final_descent_timeout_arg,
         marker_stale_timeout_arg,
         odom_stale_timeout_arg,
         odom_lost_land_timeout_arg,
@@ -103,6 +173,16 @@ def generate_launch_description():
             parameters=[{
                 "takeoff_height": ParameterValue(altitude, value_type=float),
                 "arrive_dist": ParameterValue(arrive_dist, value_type=float),
+                "align_hold_time": ParameterValue(align_hold_time, value_type=float),
+                "descend_rate": ParameterValue(descend_rate, value_type=float),
+                "land_alt": ParameterValue(land_alt, value_type=float),
+                "descent_timeout": ParameterValue(descent_timeout, value_type=float),
+                "hold_duration": ParameterValue(hold_duration, value_type=float),
+                "final_descent": ParameterValue(final_descent, value_type=bool),
+                "final_descend_rate": ParameterValue(final_descend_rate, value_type=float),
+                "touchdown_alt": ParameterValue(touchdown_alt, value_type=float),
+                "final_lost_timeout": ParameterValue(final_lost_timeout, value_type=float),
+                "final_descent_timeout": ParameterValue(final_descent_timeout, value_type=float),
                 "marker_stale_timeout": ParameterValue(marker_stale_timeout, value_type=float),
                 "odom_stale_timeout": ParameterValue(odom_stale_timeout, value_type=float),
                 "odom_lost_land_timeout": ParameterValue(odom_lost_land_timeout, value_type=float),
@@ -116,5 +196,9 @@ def generate_launch_description():
             arguments=["-d", rviz_config],
             parameters=[{"use_sim_time": ParameterValue(True, value_type=bool)}],
             output="log",
+        ),
+        Node(
+            package="rqt_console",
+            executable="rqt_console",
         ),
     ])

@@ -8,6 +8,7 @@
 #   ~/px4_ws/run_sim.sh              启动（带 GUI）
 #   ~/px4_ws/run_sim.sh --headless   启动，不起 GUI（gzserver 照常跑）
 #   ~/px4_ws/run_sim.sh --sw         GUI 用软件渲染（显卡问题时的备选）
+#   ~/px4_ws/run_sim.sh --car        使用动态小车目标（worlds/car_circle.world）
 #   ~/px4_ws/stop_sim.sh             全部关掉
 
 set -u
@@ -20,12 +21,14 @@ MODEL="iris_downcam"
 
 HEADLESS_ENV=""
 SOFTWARE_GL=0
+USE_CAR=0
 
 for arg in "$@"; do
     case "$arg" in
         --headless) HEADLESS_ENV="HEADLESS=1" ;;
         --sw)       SOFTWARE_GL=1 ;;
-        *)          echo "未知参数：$arg（可用：--headless / --sw）"; exit 1 ;;
+        --car)      USE_CAR=1 ;;
+        *)          echo "未知参数：$arg（可用：--headless / --sw / --car）"; exit 1 ;;
     esac
 done
 
@@ -74,11 +77,16 @@ if compgen -G "/tmp/gazebo-*-rtshaderlibcache" >/dev/null; then
 fi
 
 # ---- 5. 建会话 ----
-# 自定义世界：地面上平放一块 ArUco 降落板（model://aruco_pad）
+# 自定义世界：landing.world 静态板；--car 使用 car_circle.world（turtlebot3_waffle_aruco 车顶固定板）
 # 注意：必须写在下面的 tmux 命令字符串里，不能用 export。
 #       tmux 新会话继承的是 tmux server 的环境，不是当前 shell 的 export，
 #       server 已存在时 export 的值会丢 → sitl_run.sh 判定为空 → 退回 empty.world。
-WORLD_FILE="$WS/worlds/landing.world"
+if [ "$USE_CAR" = 1 ]; then
+    WORLD_FILE="$WS/worlds/car_circle.world"
+    echo "目标：官方 TurtleBot3 Waffle + 顶部固定 ArUco 板（car_circle.world）"
+else
+    WORLD_FILE="$WS/worlds/landing.world"
+fi
 
 # GUI 交给 sitl_run.sh 自己起（它会先 sleep 3 再用 nice -n 20 起 gzclient），
 # 不要在外面另起一个，多个 gzclient 连同一个 master 会互相拖死。
@@ -93,7 +101,7 @@ fi
 # 自定义机型不在清单里。这里直接调 sitl_run.sh，效果相同且不需要重编译。
 tmux new-session -d -s "$SESSION" -n gazebo -c "$BUILD" \
     "PX4_SITL_WORLD=$WORLD_FILE \
-     $HEADLESS_ENV $GL_ENV GAZEBO_MODEL_PATH=$HOME/.gazebo/models:\$GAZEBO_MODEL_PATH \
+     $HEADLESS_ENV $GL_ENV GAZEBO_MODEL_PATH=$HOME/.gazebo/models:/opt/ros/foxy/share/turtlebot3_gazebo/models:\$GAZEBO_MODEL_PATH \
      $PX4_DIR/Tools/simulation/gazebo-classic/sitl_run.sh \
      $BUILD/bin/px4 none $MODEL none \
      $PX4_DIR $BUILD 2>&1 | tee /tmp/px4_sim.log"

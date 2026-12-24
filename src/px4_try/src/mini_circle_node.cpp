@@ -9,10 +9,21 @@
 using namespace std::chrono_literals;
 using px4_msgs::msg::VehicleCommand;
 using px4_msgs::msg::VehicleStatus;
+using px4_msgs::msg::VehicleLandDetected;
 using px4_msgs::msg::VehicleOdometry;
 using px4_msgs::msg::TrajectorySetpoint;
 using px4_msgs::msg::OffboardControlMode;
 using geometry_msgs::msg::PoseStamped;
+
+namespace
+{
+double wrapPi(double a)
+{
+    while (a > M_PI)  a -= 2.0 * M_PI;
+    while (a < -M_PI) a += 2.0 * M_PI;
+    return a;
+}
+}  // namespace
 
 MiniCircleNode::MiniCircleNode() : Node("mini_circle")
 {
@@ -47,6 +58,11 @@ MiniCircleNode::MiniCircleNode() : Node("mini_circle")
             status_ = *msg;
             has_status_ = true;
         });
+    land_detected_sub_ = create_subscription<VehicleLandDetected>(
+        "/fmu/out/vehicle_land_detected", qos, [this](const VehicleLandDetected::SharedPtr msg) {
+            land_detected_ = *msg;
+            has_land_detected_ = true;
+        });
     aruco_sub_ = create_subscription<PoseStamped>(
         "/aruco/pose", qos, [this](const PoseStamped::SharedPtr msg) {
             aruco_pose_ = *msg;
@@ -65,10 +81,30 @@ MiniCircleNode::MiniCircleNode() : Node("mini_circle")
     mission_cfg_.search_timeout = this->get_parameter("search_timeout").as_double();
     declare_parameter("arrive_dist", mission_cfg_.arrive_dist);
     mission_cfg_.arrive_dist = this->get_parameter("arrive_dist").as_double();
+    declare_parameter("align_hold_time", mission_cfg_.align_hold_time);
+    mission_cfg_.align_hold_time = this->get_parameter("align_hold_time").as_double();
     declare_parameter("align_timeout", mission_cfg_.align_timeout);
     mission_cfg_.align_timeout = this->get_parameter("align_timeout").as_double();
     declare_parameter("lost_timeout", mission_cfg_.lost_timeout);
     mission_cfg_.lost_timeout = this->get_parameter("lost_timeout").as_double();
+    declare_parameter("descend_rate", mission_cfg_.descend_rate);
+    mission_cfg_.descend_rate = this->get_parameter("descend_rate").as_double();
+    declare_parameter("land_alt", mission_cfg_.land_alt);
+    mission_cfg_.land_alt = this->get_parameter("land_alt").as_double();
+    declare_parameter("descent_timeout", mission_cfg_.descent_timeout);
+    mission_cfg_.descent_timeout = this->get_parameter("descent_timeout").as_double();
+    declare_parameter("hold_duration", mission_cfg_.hold_duration);
+    mission_cfg_.hold_duration = this->get_parameter("hold_duration").as_double();
+    declare_parameter("final_descent", mission_cfg_.final_descent);
+    mission_cfg_.final_descent = this->get_parameter("final_descent").as_bool();
+    declare_parameter("final_descend_rate", mission_cfg_.final_descend_rate);
+    mission_cfg_.final_descend_rate = this->get_parameter("final_descend_rate").as_double();
+    declare_parameter("touchdown_alt", mission_cfg_.touchdown_alt);
+    mission_cfg_.touchdown_alt = this->get_parameter("touchdown_alt").as_double();
+    declare_parameter("final_lost_timeout", mission_cfg_.final_lost_timeout);
+    mission_cfg_.final_lost_timeout = this->get_parameter("final_lost_timeout").as_double();
+    declare_parameter("final_descent_timeout", mission_cfg_.final_descent_timeout);
+    mission_cfg_.final_descent_timeout = this->get_parameter("final_descent_timeout").as_double();
     declare_parameter("marker_stale_timeout", marker_stale_timeout_);
     marker_stale_timeout_ = this->get_parameter("marker_stale_timeout").as_double();
     // 里程计连续这么多秒没有新消息就判定断流。默认 0.5s 的取法:
@@ -176,11 +212,15 @@ void MiniCircleNode::tick()
         {
             RCLCPP_INFO_THROTTLE(get_logger(), *get_clock(), 500, "跟踪误差:%.1f cm", dist * 100.0);
         }
-        const auto mo = msm_.tick(marker_detected_, dist, alt, now_sec, detection_seq_, alt_reached_, mission_cfg_);
+        const bool contact = has_land_detected_ &&
+            (land_detected_.ground_contact || land_detected_.maybe_landed || land_detected_.landed);
+        const auto mo = msm_.tick(marker_detected_, dist, alt, now_sec, detection_seq_, alt_reached_, contact, mission_cfg_);
         if(!marker_detected_) //上一个tick没有检测到标记,则清零伺服输出,避免用过期数据外推
         {
             t_vx_ = 0.0;
             t_vy_ = 0.0;
+            t_ax_ = 0.0;
+            t_ay_ = 0.0;
         }
         if (mo.log)
         {
@@ -199,6 +239,40 @@ void MiniCircleNode::tick()
             last_servo_seq_ = detection_seq_;
             const auto t = servo_.step(pose2d(), {marker_dx_, marker_dy_}, {marker_wx_, marker_wy_}, marker_stamp,now_sec, new_sample, ground_z_, target_altitude_);
             tx_ = t.tx; ty_ = t.ty; tz_ = t.tz; t_vx_ = t.t_vx; t_vy_ = t.t_vy;
+            t_ax_ = t.t_ax; t_ay_ = t.t_ay;
+            // 偏航目标:差速小车前进方向 = 目标速度方向 = 板 +x 方向.
+            // 让机头跟着它转,下视相机(+0.108m 前向偏移)才能始终对准板前部 fractal.
+            // 用 KF 滤波后的 t_vx_/t_vy_(NED),低速时保持上一次角度,避免 atan2 被噪声带飞.
+            const double t_speed = std::hypot(t_vx_, t_vy_);
+            if (marker_detected_ && t_speed > 0.05)
+            {
+                const double yaw_raw = std::atan2(t_vy_, t_vx_);
+                if (!has_target_yaw_)
+                {
+                    // 第一帧从当前机头朝向开始平滑过渡,避免直接跳到 atan2 造成阶跃
+                    target_yaw_ = pose2d().yaw;
+                    has_target_yaw_ = true;
+                }
+                const double alpha = 1.0 - std::exp(-dt / 0.3);
+                target_yaw_ = wrapPi(target_yaw_ + alpha * wrapPi(yaw_raw - target_yaw_));
+                // 偏航角速度前馈: 对目标速度方向求导, NED 下逆时针绕圈为负.
+                // omega = (vx*ay - vy*ax) / |v|^2, 低通后给 PX4 yawspeed.
+                const double v2 = t_vx_ * t_vx_ + t_vy_ * t_vy_;
+                double omega_raw = (t_vx_ * t_ay_ - t_vy_ * t_ax_) / v2;
+                omega_raw = std::max(-1.0, std::min(1.0, omega_raw));
+                const double beta = 1.0 - std::exp(-dt / 0.25);
+                target_yawspeed_ += beta * (omega_raw - target_yawspeed_);
+                RCLCPP_INFO_THROTTLE(get_logger(), *get_clock(), 1000,
+                    "偏航跟随: cmd=%.1f° actual=%.1f° err=%.1f° speed=%.2f yawrate=%.3f",
+                    target_yaw_ * 180.0 / M_PI, pose2d().yaw * 180.0 / M_PI,
+                    wrapPi(target_yaw_ - pose2d().yaw) * 180.0 / M_PI, t_speed, target_yawspeed_);
+            }
+            else if (has_target_yaw_)
+            {
+                // 目标丢失或速度太小: 不再继续给偏航角速度前馈, 缓慢衰减到 0.
+                const double beta = 1.0 - std::exp(-dt / 0.25);
+                target_yawspeed_ += beta * (0.0 - target_yawspeed_);
+            }
             RCLCPP_INFO_THROTTLE(get_logger(), *get_clock(), 500,
                 "  [SERVO] sp=(%.2f,%.2f) odom=(%.2f,%.2f) lead=%.3f",
                 t.tx, t.ty, odom_.position[0], odom_.position[1],
@@ -207,11 +281,27 @@ void MiniCircleNode::tick()
         if(mo.descend)
         {
             // 按真实周期积分,而不是假设定时器一定 100ms。
-            // 之前写死 * 0.1,tick 一旦被 TF 查询拖慢,实际下降速度就会低于 0.3 m/s。
-            target_altitude_ -= mission_cfg_.descend_rate * dt;
+            // 高空下降钳在 land_alt;末段下降用更慢速度并钳在 touchdown_alt。
+            const bool final_phase =
+                (msm_.state() == px4_try::MissionStateMachine::State::FINAL_DESCENT);
+            const double rate = final_phase ? mission_cfg_.final_descend_rate
+                                            : mission_cfg_.descend_rate;
+            const double floor_alt = final_phase ? mission_cfg_.touchdown_alt
+                                                 : mission_cfg_.land_alt;
+            target_altitude_ = std::max(target_altitude_ - rate * dt, floor_alt);
+            RCLCPP_INFO_THROTTLE(get_logger(), *get_clock(), 1000,
+                "%s: 当前高度 %.2f m, 目标高度 %.2f m, 跟踪误差 %.1f cm",
+                final_phase ? "末段下降" : "下降中",
+                alt, target_altitude_, dist * 100.0);
         }
         mission_done_ = (mo.result == px4_try::MissionResult::DONE);
         mission_failed_ = (mo.result == px4_try::MissionResult::FAILED);
+        if (mission_done_ && !handoff_captured_ && has_marker_)
+        {
+            handoff_captured_ = true;
+            handoff_error_m_ = std::hypot(odom_.position[0] - marker_wx_,
+                                         odom_.position[1] - marker_wy_);
+        }
         tz_ = ground_z_ - target_altitude_;   // 任务期间恒定高度
     }
 
@@ -274,6 +364,16 @@ void MiniCircleNode::tick()
                 last_cmd_sec_ = now_sec;
                 send_land();
                 RCLCPP_INFO(get_logger(), "发送降落指令");
+            }
+            // PX4 着陆检测确认 landed 后再补一手上锁兜底;
+            // 正常情况下 PX4 在 LAND 模式会自动上锁,这里的重复指令无害。
+            if (has_land_detected_ && land_detected_.landed &&
+                status_.arming_state == VehicleStatus::ARMING_STATE_ARMED &&
+                now_sec - last_disarm_sec_ > 1.0)
+            {
+                last_disarm_sec_ = now_sec;
+                send_arm(false);
+                RCLCPP_INFO(get_logger(), "着陆检测 landed,发送上锁指令");
             }
             if (now_sec - fsm_.enter_time() > 30.0)
                 RCLCPP_WARN_THROTTLE(get_logger(), *get_clock(), 5000, "降落超时,继续等待(不退出)");
@@ -351,27 +451,17 @@ void MiniCircleNode::marker_get()                        //对aruco_pose_传递�
 }
 void MiniCircleNode::report_landing_error()
 {
-    if(!has_marker_)
+    // 注意:不能等到 DONE 后再用当前机体位置和最后视觉位置相减。
+    // 小车是移动的,无人机触板后会被小车带着走;等自动上锁完成时,
+    // 那个差值主要是小车走过的距离,不是落点精度。
+    // 所以这里报告"转 PX4 LAND 那一刻"的跟踪误差。
+    if (handoff_error_m_ < 0.0)
     {
-        RCLCPP_WARN(get_logger(), "落点校验:任务期间未捕获标记,无法计算");
+        RCLCPP_WARN(get_logger(), "落点校验:转 LAND 时没有有效标记位置,无法计算");
         return;
     }
-    geometry_msgs::msg::TransformStamped t;
-    try{
-        // 同样用 local_origin:marker_wx_/wy_ 是在这个系下存的,机体位置也必须同系。
-        t = tf_buffer_->lookupTransform("local_origin", "base_link", tf2::TimePointZero);
-    }catch (const tf2::TransformException &ex)
-    {
-        RCLCPP_WARN(get_logger(), "落点校验:TF 查询失败:%s",ex.what());
-        return;
-    }
-    // lookupTransform 给的是 local_origin(ENU),而 marker_wx_/marker_wy_ 已统一存成 NED,
-    // 比较前把机体位置也换成 NED,避免拿两套坐标相减。
-    const double uav_n = t.transform.translation.y;   // NED x = ENU y
-    const double uav_e = t.transform.translation.x;   // NED y = ENU x
-    const double dx = uav_n - marker_wx_;
-    const double dy = uav_e - marker_wy_;
-    RCLCPP_INFO(get_logger(), "落点误差:%.1f cm (dx=%.3f dy=%.3f) 最后目标(%.3f, %.3f)", std::hypot(dx,dy)*100.0, dx, dy, tx_, ty_);
+    RCLCPP_INFO(get_logger(), "落点校验: 转 PX4 LAND 时水平误差 %.1f cm, 最后目标(%.3f, %.3f)",
+                handoff_error_m_ * 100.0, tx_, ty_);
 }
 
 void MiniCircleNode::publish_setpoint()                    //发布轨迹点
@@ -389,9 +479,11 @@ void MiniCircleNode::publish_setpoint()                    //发布轨迹点
     // PX4 的 PositionControl 逐分量处理 NaN(addIfNotNanVector3f),
     // 所以「位置 + 前馈速度」可以同时生效:vel_sp = v_ff + Kp*(pos_sp - pos)。
     sp.velocity = {static_cast<float>(t_vx_), static_cast<float>(t_vy_), NAN};
-    sp.acceleration = {NAN, NAN, NAN};
+    // x/y 前馈 α-β-γ 估计的加速度; z 留 NAN,高度仍由 position[2] 控制
+    sp.acceleration = {static_cast<float>(t_ax_), static_cast<float>(t_ay_), NAN};
     sp.jerk = {NAN, NAN, NAN};
-    sp.yaw = NAN;
+    sp.yaw = has_target_yaw_ ? static_cast<float>(target_yaw_) : NAN;
+    sp.yawspeed = has_target_yaw_ ? static_cast<float>(target_yawspeed_) : NAN;
     setpoint_pub_->publish(sp);
 }
 

@@ -5,8 +5,11 @@
 #include <tf2/LinearMath/Quaternion.h>
 #include <opencv2/opencv.hpp>  //opencv的总头文件
 #include <opencv2/aruco.hpp>   //opencv的拓展文件,主要负责视觉定位
+#include <opencv2/objdetect/aruco2.hpp>   // fractal marker 检测（vendored 在 third_party/aruco2）
 #include <cstdio>              // snprintf
+#include <cmath>               // std::isfinite
 #include <cstdlib>             // std::system / getenv
+#include <algorithm>
 #include <memory>
 #include <string>
 
@@ -52,7 +55,8 @@ public:
         // 一次 41m 的跳变除以 68ms 就是 600 m/s,足以把任何速度估计器瞬间带飞,
         // 而且下游 kMaxVel=0.5 的限幅只能压幅值、压不住方向,污染会一直传下去。
         // 所以在检测器出口就把它们挡掉,不进入话题。
-        min_depth_ = declare_parameter<double>("min_marker_depth", 0.2);
+        // 多尺度板要能跟到贴近板面(约 0.1m),所以下限降到 0.05m。
+        min_depth_ = declare_parameter<double>("min_marker_depth", 0.05);
         max_depth_ = declare_parameter<double>("max_marker_depth", 10.0);
         // 横向偏移上限(m)。深度正常但横向离谱的情况同样存在:
         // 实测 1206_1416 第 1 帧是 (深度 39.24, 横向 -18.88),深度闸门能拦;
@@ -179,47 +183,108 @@ private:
         std::vector<std::vector<cv::Point2f>> corners;
         cv::aruco::detectMarkers(image, dictionary, corners, ids, params);
 
-        if(ids.empty())
+        // ===== 混合板布局 =====
+        // 板面 0.5x0.5m，板坐标 +x 朝车头、+y 朝左，原点在板中心：
+        // - 后部标准 ArUco ID0：0.26m，负责高空/远距离；四角 0.055m marker 帮助中空；
+        // - 前部 FRACTAL_4L_6：面板 0.23m，中心 x=+0.13m，靠近低空相机视野中心，
+        //   外框被裁掉一部分时仍可用内部子 marker 的角点反推整个板中心位姿。
+        // 必须与 assets/aruco_pad/materials/scripts/board_layout.json 以及
+        // aruco_marker_hybrid.png 贴图保持一致。
+        struct MarkerSpec
+        {
+            int id;
+            float size;   // 边长 m
+            float cx, cy; // marker 中心在板坐标下的位置 m
+        };
+        static const std::vector<MarkerSpec> kBoardMarkers = {
+            {0, 0.260f, -0.110f,  0.000f},  // 高空主 marker
+            {4, 0.055f,  0.215f,  0.215f},  // 四角小 marker: 中空增加几何约束
+            {5, 0.055f,  0.215f, -0.215f},
+            {6, 0.055f, -0.215f,  0.215f},
+            {7, 0.055f, -0.215f, -0.215f},
+        };
+        constexpr bool kUseFractal = true;
+        constexpr float kFractalPanelSize = 0.23f;
+        constexpr float kFractalCx = 0.130f;
+        constexpr float kFractalCy = 0.0f;
+        // f4.png (FRACTAL_4L_6, bitSize=20) 2720px 中，外框黑边占 2400px。
+        constexpr float kFractalOuterSize = kFractalPanelSize * (2400.0f / 2720.0f);
+
+        auto findSpec = [&](int id) -> const MarkerSpec*
+        {
+            for(const auto& m : kBoardMarkers)
+            {
+                if(m.id == id) return &m;
+            }
+            return nullptr;
+        };
+
+        struct SeenMarker
+        {
+            const MarkerSpec* spec;
+            std::vector<cv::Point2f> corners;
+        };
+        std::vector<SeenMarker> seen;
+        for(size_t i = 0; i < ids.size(); ++i)
+        {
+            const MarkerSpec* spec = findSpec(ids[i]);
+            if(spec == nullptr)
+            {
+                continue; // 不是本板的 marker,忽略
+            }
+            seen.push_back({spec, corners[i]});
+        }
+
+        // fractal 检测：转换到板坐标系下的所有可见内外角点
+        std::vector<cv::Point3f> frac_obj;
+        std::vector<cv::Point2f> frac_img;
+        std::vector<cv::aruco2::FractalMarker> fractals;
+        if(kUseFractal) fractals = cv::aruco2::detectFractals(image, cv::aruco2::FRACTAL_4L_6);
+        if(!fractals.empty())
+        {
+            size_t best = 0;
+            for(size_t i = 1; i < fractals.size(); ++i)
+            {
+                if(cv::contourArea(fractals[i].corners) > cv::contourArea(fractals[best].corners)) best = i;
+            }
+            cv::Mat obj_m, img_m;
+            cv::aruco2::getSolvePnpPoints(fractals[best], obj_m, img_m, kFractalOuterSize);
+            int npts = std::min(obj_m.rows, img_m.rows);
+            if(npts >= 4 && obj_m.type() == CV_32FC3 && img_m.type() == CV_32FC2)
+            {
+                for(int i = 0; i < npts; ++i)
+                {
+                    cv::Vec3f p = obj_m.at<cv::Vec3f>(i, 0);
+                    cv::Vec2f q = img_m.at<cv::Vec2f>(i, 0);
+                    if(!std::isfinite(p[0]) || !std::isfinite(p[1]) || !std::isfinite(p[2]) ||
+                       !std::isfinite(q[0]) || !std::isfinite(q[1])) continue;
+                    frac_obj.emplace_back(p[0] + kFractalCx, p[1] + kFractalCy, p[2]);
+                    frac_img.emplace_back(q[0], q[1]);
+                }
+                if(frac_obj.size() < 4)
+                {
+                    frac_obj.clear();
+                    frac_img.clear();
+                }
+            }
+        }
+
+        if(seen.empty() && frac_obj.empty())
         {
             // 临时诊断:区分"没收到图像"和"收到图像但看不到标记"
             RCLCPP_WARN_THROTTLE(get_logger(), *get_clock(), 2000,
-                                 "收到图像 %dx%d %s,但未检测到标记",
+                                 "收到图像 %dx%d %s,但未检测到本板标记",
                                  msg->width, msg->height, msg->encoding.c_str());
-            // 诊断用:每帧丢失都存图,不节流。
-            // 之前是每 30 帧存一张,但实测低空丢失是"断续发生"的,
-            // 只留最后一张会覆盖掉前面的关键帧。改成滚动保留最近 N 帧。
             save_miss_frame(image);
         }
-        if(!ids.empty())
+        if(!seen.empty() || !frac_obj.empty())
         {
-            // 检测恢复了,把丢失计数清零,下次断的时候重新从 0 开始编号
             if(miss_ > 0)
             {
                 RCLCPP_INFO(get_logger(), "标记恢复,本次共连续丢失 %d 帧(约 %.1f s)",
                             miss_, miss_ / 15.0);
                 miss_ = 0;
             }
-            // 标记自身坐标系下的四个角。顺序必须和 detectMarkers 返回的 corners[0] 一致:
-            // 左上 -> 右上 -> 右下 -> 左下。顺序错了 solvePnP 会给出翻转的位姿。
-            //
-            // 边长 = 0.50m,不是 0.40m。
-            // 原来写 0.40 是因为旧贴图 aruco_marker_0.png 是 473x473 的图里嵌一块
-            // 378x378 的黑框(四周留 48px 白边),黑框只占板面 79.9%,0.5*0.799≈0.40。
-            // 但那个白边会让远距离检测失败:实测 2m 处正常模式 0/30 检出,
-            // 只有开 detectInvertedMarker 才能检出 —— 而它检出的是白边的外沿
-            // (角点落在 x=250..389,白边真实范围 x=255..384),不是黑框,
-            // 于是 PnP 把 0.539m 的尺度当成 0.40m,距离报 1.48m 而真实是 2.0m,误差 -26%。
-            //
-            // 现在贴图已重做为无白边标准 ArUco(drawMarker 直接铺满 473x473),
-            // 黑框即整块 0.5m 板面,所以 S 必须是 0.50。
-            // 实测无白边版在 1.0~4.0m 七个高度各 30 帧全部检出,PnP 距离误差 ±2.5% 以内。
-            const float S = 0.50f;
-            std::vector<cv::Point3f> obj_pts = {
-                {-S/2,  S/2, 0.0f},
-                { S/2,  S/2, 0.0f},
-                { S/2, -S/2, 0.0f},
-                {-S/2, -S/2, 0.0f}
-            };
 
             // 相机内参,从参数里来,畸变全 0
             cv::Mat K = (cv::Mat_<double>(3, 3) << fx_, 0.0, cx_,
@@ -227,117 +292,278 @@ private:
                                                    0.0, 0.0, 1.0);
             cv::Mat D = cv::Mat::zeros(5, 1, CV_64F);
 
-            cv::Mat rvec, tvec;
-            bool ok = cv::solvePnP(obj_pts, corners[0], K, D, rvec, tvec,
-                                   false, cv::SOLVEPNP_IPPE_SQUARE);
-
-            if(!ok)
+            // 板坐标系下标准 marker 四角顺序: detectMarkers 返回
+            // 左上, 右上, 右下, 左下; 贴图里上方对应板坐标 +y。
+            auto markerObjPts = [](const MarkerSpec& m) -> std::vector<cv::Point3f>
             {
-                RCLCPP_WARN(get_logger(), "solvePnP 失败");
+                const float h = m.size * 0.5f;
+                return {
+                    {m.cx - h, m.cy + h, 0.0f},
+                    {m.cx + h, m.cy + h, 0.0f},
+                    {m.cx + h, m.cy - h, 0.0f},
+                    {m.cx - h, m.cy - h, 0.0f}
+                };
+            };
+            // 以 marker 自身中心为原点的点,给 IPPE_SQUARE 求初始位姿
+            auto markerCenteredPts = [](const MarkerSpec& m) -> std::vector<cv::Point3f>
+            {
+                const float h = m.size * 0.5f;
+                return {
+                    {-h,  h, 0.0f}, { h,  h, 0.0f},
+                    { h, -h, 0.0f}, {-h, -h, 0.0f}
+                };
+            };
+
+            auto allFinite = [](const cv::Mat& m) -> bool
+            {
+                if(m.empty()) return false;
+                for(int r = 0; r < m.rows; ++r)
+                    for(int c = 0; c < m.cols; ++c)
+                        if(!std::isfinite(m.at<double>(r, c))) return false;
+                return true;
+            };
+
+            // 1) 优先用标准 marker 的 IPPE_SQUARE 求初值（按轮廓面积从大到小）；
+            //    若标准 marker 没检出或失败，再用 fractal 角点直接初始化板位姿。
+            std::vector<size_t> order(seen.size());
+            for(size_t i = 0; i < order.size(); ++i) order[i] = i;
+            std::sort(order.begin(), order.end(), [&](size_t a, size_t b)
+            {
+                return cv::contourArea(seen[a].corners) >
+                       cv::contourArea(seen[b].corners);
+            });
+            cv::Mat rvec, tvec;
+            bool init_ok = false;
+            int primary_id = -1;
+            for(size_t idx : order)
+            {
+                const MarkerSpec& cand = *seen[idx].spec;
+                cv::Mat r_try, t_try;
+                bool ok = cv::solvePnP(markerCenteredPts(cand), seen[idx].corners,
+                                       K, D, r_try, t_try, false,
+                                       cv::SOLVEPNP_IPPE_SQUARE);
+                if(ok && allFinite(r_try) && allFinite(t_try))
+                {
+                    cv::Matx33d R_m;
+                    cv::Rodrigues(r_try, R_m);
+                    cv::Vec3d p_mb(cand.cx, cand.cy, 0.0);
+                    cv::Vec3d t_b(t_try.at<double>(0),
+                                  t_try.at<double>(1),
+                                  t_try.at<double>(2));
+                    t_b -= R_m * p_mb;
+                    cv::Matx33d R_b = R_m;
+                    cv::Rodrigues(R_b, rvec);
+                    tvec = (cv::Mat_<double>(3, 1) << t_b[0], t_b[1], t_b[2]);
+                    primary_id = cand.id;
+                    init_ok = true;
+                    break;
+                }
+            }
+            if(!init_ok && !frac_obj.empty())
+            {
+                cv::Mat r_try, t_try;
+                bool ok = cv::solvePnP(frac_obj, frac_img, K, D, r_try, t_try,
+                                       false, cv::SOLVEPNP_ITERATIVE);
+                if(ok && allFinite(r_try) && allFinite(t_try))
+                {
+                    rvec = r_try;
+                    tvec = t_try;
+                    primary_id = -1;   // 表示 fractal
+                    init_ok = true;
+                }
+            }
+            if(!init_ok)
+            {
+                RCLCPP_WARN_THROTTLE(get_logger(), *get_clock(), 2000,
+                                     "solvePnP 初始位姿失败(标准 marker 与 fractal 均失败)");
             }
             else
             {
-                // ---- 闸门 1: 深度必须在物理合理区间 ----
-                // tvec 是标记在光学系下的位置,+Z 是前向距离,也就是深度。
-                // 用 z 而不是模长:横向野值(比如 -18.88m)在模长上可能被掩盖,
-                // 但深度是单目最容易判错、也最该判的量。
-                const double depth = tvec.at<double>(2);
-                bool reject = false;
-                const char* why = nullptr;
-
-                if(depth < min_depth_ || depth > max_depth_)
+                // 2) 标准 marker 四角 + 可见 fractal 内外角点联合 PnP 精化，
+                //    并逐组剔除重投影误差过大的离群组。
+                std::vector<SeenMarker> used = seen;
+                bool use_frac = !frac_obj.empty();
+                while(true)
                 {
-                    reject = true;
-                    why = "深度超范围";
-                }
-
-                // ---- 闸门 1b: 横向偏移 ----
-                // 光学系下 x/y 是横向,模长就是离光轴的距离。
-                const double lateral = std::hypot(tvec.at<double>(0), tvec.at<double>(1));
-                if(!reject && lateral > max_lateral_)
-                {
-                    reject = true;
-                    why = "横向超范围";
-                }
-
-                // ---- 闸门 2: 重投影误差 ----
-                // 把算出的位姿重新投影回图像,和检测到的角点比。
-                // 标记很小、角点拟合退化时,这个值会明显变大,
-                // 是判断"这个解到底可不可信"最直接的手段。
-                if(!reject)
-                {
-                    std::vector<cv::Point2f> reproj;
-                    cv::projectPoints(obj_pts, rvec, tvec, K, D, reproj);
-                    double err = 0.0;
-                    for(size_t i = 0; i < reproj.size(); ++i)
+                    std::vector<cv::Point3f> obj_all;
+                    std::vector<cv::Point2f> img_all;
+                    for(const auto& sm : used)
                     {
-                        err += cv::norm(reproj[i] - corners[0][i]);
+                        auto pts = markerObjPts(*sm.spec);
+                        obj_all.insert(obj_all.end(), pts.begin(), pts.end());
+                        img_all.insert(img_all.end(), sm.corners.begin(), sm.corners.end());
                     }
-                    err /= static_cast<double>(reproj.size());
+                    if(use_frac)
+                    {
+                        obj_all.insert(obj_all.end(), frac_obj.begin(), frac_obj.end());
+                        img_all.insert(img_all.end(), frac_img.begin(), frac_img.end());
+                    }
+                    cv::Mat r_prev = rvec.clone(), t_prev = tvec.clone();
+                    cv::Mat r_guess = rvec.clone(), t_guess = tvec.clone();
+                    bool refined = cv::solvePnP(obj_all, img_all, K, D,
+                                                r_guess, t_guess, true,
+                                                cv::SOLVEPNP_ITERATIVE);
+                    if(refined && allFinite(r_guess) && allFinite(t_guess))
+                    {
+                        rvec = r_guess;
+                        tvec = t_guess;
+                    }
+                    else
+                    {
+                        rvec = r_prev;
+                        tvec = t_prev;
+                    }
 
-                    if(err > max_reproj_err_)
+                    // 逐组重投影：标准 marker 每组 4 点，fractal 作为一组。
+                    if(used.size() + (use_frac ? 1 : 0) > 1)
+                    {
+                        double worst = -1.0;
+                        int worst_kind = -1;   // 0=标准 marker, 1=fractal
+                        size_t worst_i = 0;
+                        for(size_t i = 0; i < used.size(); ++i)
+                        {
+                            auto obj_i = markerObjPts(*used[i].spec);
+                            std::vector<cv::Point2f> reproj;
+                            cv::projectPoints(obj_i, rvec, tvec, K, D, reproj);
+                            double e = 0.0;
+                            for(size_t k = 0; k < reproj.size(); ++k)
+                                e += cv::norm(reproj[k] - used[i].corners[k]);
+                            e /= static_cast<double>(reproj.size());
+                            if(e > worst) { worst = e; worst_kind = 0; worst_i = i; }
+                        }
+                        if(use_frac)
+                        {
+                            std::vector<cv::Point2f> reproj;
+                            cv::projectPoints(frac_obj, rvec, tvec, K, D, reproj);
+                            double e = 0.0;
+                            for(size_t k = 0; k < reproj.size(); ++k)
+                                e += cv::norm(reproj[k] - frac_img[k]);
+                            e /= static_cast<double>(reproj.size());
+                            if(e > worst) { worst = e; worst_kind = 1; }
+                        }
+                        if(worst > max_reproj_err_)
+                        {
+                            if(worst_kind == 0)
+                                used.erase(used.begin() + static_cast<long>(worst_i));
+                            else
+                                use_frac = false;
+                            if(used.empty() && !use_frac) break;
+                            continue;
+                        }
+                    }
+                    break;
+                }
+
+                if(used.empty() && !use_frac)
+                {
+                    RCLCPP_WARN_THROTTLE(get_logger(), *get_clock(), 2000,
+                                         "所有 marker 重投影超限,本帧跳过");
+                }
+                else
+                {
+                    // 最终对所有实际使用的角点算平均重投影误差。
+                    std::vector<cv::Point3f> obj_final;
+                    std::vector<cv::Point2f> img_final;
+                    for(const auto& sm : used)
+                    {
+                        auto pts = markerObjPts(*sm.spec);
+                        obj_final.insert(obj_final.end(), pts.begin(), pts.end());
+                        img_final.insert(img_final.end(), sm.corners.begin(), sm.corners.end());
+                    }
+                    if(use_frac)
+                    {
+                        obj_final.insert(obj_final.end(), frac_obj.begin(), frac_obj.end());
+                        img_final.insert(img_final.end(), frac_img.begin(), frac_img.end());
+                    }
+                    double reproj_err = 0.0;
+                    {
+                        std::vector<cv::Point2f> reproj;
+                        cv::projectPoints(obj_final, rvec, tvec, K, D, reproj);
+                        for(size_t k = 0; k < reproj.size(); ++k)
+                            reproj_err += cv::norm(reproj[k] - img_final[k]);
+                        reproj_err /= static_cast<double>(reproj.size());
+                    }
+
+                    // ---- 闸门 1: 板中心深度必须在物理合理区间 ----
+                    const double depth = tvec.at<double>(2);
+                    const double lateral = std::hypot(tvec.at<double>(0), tvec.at<double>(1));
+                    bool reject = false;
+                    const char* why = nullptr;
+                    if(!std::isfinite(depth) || !std::isfinite(lateral) ||
+                       !std::isfinite(reproj_err) || !allFinite(rvec) || !allFinite(tvec))
+                    {
+                        reject = true;
+                        why = "数值非有限";
+                    }
+                    else if(depth < min_depth_ || depth > max_depth_)
+                    {
+                        reject = true;
+                        why = "深度超范围";
+                    }
+                    if(!reject && lateral > max_lateral_)
+                    {
+                        reject = true;
+                        why = "横向超范围";
+                    }
+                    if(!reject && reproj_err > max_reproj_err_)
                     {
                         reject = true;
                         why = "重投影误差过大";
                     }
+
+                    if(reject)
+                    {
+                        ++reject_;
+                        RCLCPP_WARN_THROTTLE(get_logger(), *get_clock(), 2000,
+                            "丢弃野值(%s): 深度=%.2fm 累计丢弃 %d 帧",
+                            why, depth, reject_);
+                    }
+                    else
+                    {
+                        // ---- 光学系 -> camera_link ----
+                        // 光学系: +Z 前 / +X 右 / +Y 下
+                        // link  : +X 前 / +Y 左 / +Z 上
+                        const cv::Matx33d L2O( 0, -1,  0,
+                                               0,  0, -1,
+                                               1,  0,  0);
+                        cv::Matx33d R_opt;                       // 板 -> 光学系
+                        cv::Rodrigues(rvec, R_opt);
+                        cv::Matx33d R_link = L2O.t() * R_opt;    // 板 -> camera_link
+                        cv::Vec3d   t_link = L2O.t() * cv::Vec3d(tvec.at<double>(0),
+                                                                 tvec.at<double>(1),
+                                                                 tvec.at<double>(2));
+
+                        tf2::Matrix3x3 m(R_link(0,0), R_link(0,1), R_link(0,2),
+                                         R_link(1,0), R_link(1,1), R_link(1,2),
+                                         R_link(2,0), R_link(2,1), R_link(2,2));
+                        tf2::Quaternion q;
+                        m.getRotation(q);
+
+                        geometry_msgs::msg::PoseStamped out;
+                        out.header.stamp = msg->header.stamp;   // 用图像时间戳,不是 now()
+                        out.header.frame_id = frame_id_;
+                        out.pose.position.x = t_link[0];
+                        out.pose.position.y = t_link[1];
+                        out.pose.position.z = t_link[2];
+                        out.pose.orientation.x = q.x();
+                        out.pose.orientation.y = q.y();
+                        out.pose.orientation.z = q.z();
+                        out.pose.orientation.w = q.w();
+                        pose_pub_->publish(out);
+
+                        if(++count_ % 30 == 0)
+                        {
+                            RCLCPP_INFO(get_logger(),
+                                        "groups=%zu standard=%zu frac_pts=%zu primary_id=%d reproj=%.2fpx "
+                                        "t_link=(%.3f,%.3f,%.3f) q=(%.2f,%.2f,%.2f,%.2f)",
+                                        used.size() + (use_frac ? 1u : 0u),
+                                        used.size(), use_frac ? frac_obj.size() : 0u,
+                                        primary_id, reproj_err,
+                                        t_link[0], t_link[1], t_link[2],
+                                        q.x(), q.y(), q.z(), q.w());
+                        }
+                    }
                 }
-
-                if(reject)
-                {
-                    ++reject_;
-                    RCLCPP_WARN_THROTTLE(get_logger(), *get_clock(), 2000,
-                        "丢弃野值(%s): 深度=%.2fm 累计丢弃 %d 帧",
-                        why, depth, reject_);
-                }
-                else
-                {
-                // ---- 光学系 -> camera_link ----
-                // 光学系: +Z 前 / +X 右 / +Y 下
-                // link  : +X 前 / +Y 左 / +Z 上
-                // L2O 把 link 下的向量变到光学系,所以反过来要左乘它的转置
-                const cv::Matx33d L2O( 0, -1,  0,
-                                       0,  0, -1,
-                                       1,  0,  0);
-
-                cv::Matx33d R_opt;                       // 标记 -> 光学系
-                cv::Rodrigues(rvec, R_opt);
-
-                cv::Matx33d R_link = L2O.t() * R_opt;    // 标记 -> camera_link
-                cv::Vec3d   t_link = L2O.t() * cv::Vec3d(tvec.at<double>(0),
-                                                         tvec.at<double>(1),
-                                                         tvec.at<double>(2));
-
-                // 旋转矩阵转四元数
-                tf2::Matrix3x3 m(R_link(0,0), R_link(0,1), R_link(0,2),
-                                 R_link(1,0), R_link(1,1), R_link(1,2),
-                                 R_link(2,0), R_link(2,1), R_link(2,2));
-                tf2::Quaternion q;
-                m.getRotation(q);
-
-                geometry_msgs::msg::PoseStamped out;
-                out.header.stamp = msg->header.stamp;   // 用图像时间戳,不是 now()
-                out.header.frame_id = frame_id_;
-                out.pose.position.x = t_link[0];
-                out.pose.position.y = t_link[1];
-                out.pose.position.z = t_link[2];
-                out.pose.orientation.x = q.x();
-                out.pose.orientation.y = q.y();
-                out.pose.orientation.z = q.z();
-                out.pose.orientation.w = q.w();
-                pose_pub_->publish(out);
-
-                // 相机 30Hz,全打会刷屏,每 30 帧打一次(约 1 秒)
-                if(++count_ % 30 == 0)
-                {
-                    RCLCPP_INFO(get_logger(),
-                                "id=%d  t_opt=(%.3f,%.3f,%.3f)  t_link=(%.3f,%.3f,%.3f)  "
-                                "q=(%.2f,%.2f,%.2f,%.2f)",
-                                ids[0],
-                                tvec.at<double>(0), tvec.at<double>(1), tvec.at<double>(2),
-                                t_link[0], t_link[1], t_link[2],
-                                q.x(), q.y(), q.z(), q.w());
-                }
-                }   // else: 通过闸门
             }
         }
     }
