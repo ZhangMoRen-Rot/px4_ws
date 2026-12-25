@@ -19,7 +19,7 @@ struct MissionConfig{
     double search_timeout = 5.0;    //每个高度的搜索窗口,超时则升高重试;重试用完仍没找到则任务失败
     double arrive_dist = 0.1;       // 对准误差小于arrive_dist时认为对准成功
     double align_hold_time = 2.0;   // 连续稳定对准这么久才开始下降,防止单帧偶然满足阈值
-    double align_timeout = 20.0;    //对准超时,误差仍大于arrive_dist则任务失败
+    double align_timeout = 20.0;    //进入TRACKING后的对准总预算(s),不因短暂达标重置;超时仍未稳定对准则FAILED并受控转LAND;<=0关闭
     double lost_timeout = 3.0;      //标记丢失后,在lost_timeout内重新捕获则继续任务,否则任务失败
     double retry_height = 0.5;      // 每次升高时的高度增量
     int max_retries = 3;            // 超过最大重试次数则任务失败

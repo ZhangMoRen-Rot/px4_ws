@@ -56,16 +56,16 @@ PX4 SITL（Offboard 模式 + AUTO_LAND 末段）
 
 ### 3.2 关键转换
 
-`mini_circle_node::marker_get()`：
+`/aruco/pose` 回调只入队，10Hz tick 内 `drain_pose_queue()` 非阻塞消费：
 
-1. 用 `/aruco/pose` 的 header stamp 查 TF，把板中心从 `camera_down_link` 转到 `base_link`：
+1. 先 `canTransform(..., 0)` 检查 `base_link` / `local_origin` 是否就绪；未就绪留到下一拍，就绪后零超时 `transform()`，把板中心从 `camera_down_link` 转到 `base_link`：
    - `marker_dx_ = x`
    - `marker_dy_ = -y`（base_link FLU → 伺服使用的 FRD 水平方向）
 2. 再转到 `local_origin`：
    - `marker_wx_ = ENU y`
    - `marker_wy_ = ENU x`
-   - `marker_wz_` 用于高度/距离判断
-3. 只有 `/aruco/pose` 在 `marker_stale_timeout`（0.5 s）内才算 `marker_detected_=true`；超时判丢失。
+   - `last_marker_dist_` 用原始 `msg.pose.position` 三维模长
+3. 每帧成功处理后 `marker_stamp = header.stamp`、`++detection_seq_` 并喂给 KF；`marker_get()` 只按 `now - marker_stamp <= marker_stale_timeout`（0.5 s）判定 `marker_detected_`，超时判丢失。
 
 > 不要转到 `world` 来当目标点。`world` 与 `local_origin` 有 `(1.01, 0.98)` 的固定平移，直接拿 `world` 坐标会和 PX4 odom 差 1 米多。代码注释里记录过：曾导致跟踪误差从 15.7 cm 恶化到 127.9 cm。
 
@@ -73,7 +73,7 @@ PX4 SITL（Offboard 模式 + AUTO_LAND 末段）
 
 - PX4 `TrajectorySetpoint.yaw` 是 NED yaw。
 - Gazebo 模型姿态是 ENU yaw；分析脚本里转换关系为 `yaw_ENU = 90° - yaw_NED`（弧度制 `π/2 - yaw_NED`）。
-- `/aruco/pose` 的姿态是“板 → 相机”的旋转；在 `marker_get()` 中取板 +x 轴方向（车头方向）转到 ENU yaw，再转为 NED yaw：
+- `/aruco/pose` 的姿态是“板 → 相机”的旋转；在 `drain_pose_queue()` 处理每帧时取板 +x 轴方向（车头方向）转到 ENU yaw，再转为 NED yaw：
   - 由四元数旋转矩阵取 `R00, R10`，`yaw_enu = atan2(R10, R00)`
   - `yaw_ned = wrapPi(π/2 - yaw_enu)`
 - 只有板法向 z 分量 > 0.85 时才认为姿态可信，避免平面姿态歧义。

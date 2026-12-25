@@ -1,6 +1,7 @@
 #pragma once
 
 #include <chrono>
+#include <deque>
 #include <memory>
 
 #include "rclcpp/rclcpp.hpp"
@@ -31,8 +32,9 @@ private:
     // tick 流水线:心跳 -> 标记获取 -> 视觉推进 -> 目标更新 -> 飞行状态机 -> 周期指令 -> 发轨迹点
     void tick();
 
-    void marker_get();          // 新鲜度判定(视觉帧的 TF 转换与滤波更新在图像回调里做)
-    void handle_marker_pose(const geometry_msgs::msg::PoseStamped & msg);  // 图像回调: TF + 滤波更新
+    void marker_get();          // 按最近成功处理帧的时间戳做新鲜度判定
+    void handle_marker_pose(const geometry_msgs::msg::PoseStamped & msg);  // 图像回调: 只入队,不阻塞
+    void drain_pose_queue(double now_sec);  // tick 内非阻塞消费队列: TF + 逐帧喂 KF
     bool odom_fresh() const;    // 里程计看门狗:距上一帧超过 odom_stale_timeout_ 就返回 false
     void report_landing_error();
     px4_try::Pose2D pose2d() const;
@@ -70,6 +72,7 @@ private:
 
     bool has_odom_ = false, has_status_ = false, ground_set_ = false, marker_detected_ = false;
     bool has_land_detected_ = false;
+    bool has_processed_pose_ = false;                                                          // 是否至少成功处理过一帧视觉
     bool mission_done_ = false, mission_failed_ = false;
     double ground_z_ = 0.0, start_x_ = 0.0, start_y_ = 0.0;                                     // 任务开始时的起点位置
     double tx_ = 0.0, ty_ = 0.0, tz_ = 0.0, t_vx_ = 0.0, t_vy_ = 0.0, t_ax_ = 0.0, t_ay_ = 0.0;  // 目标位置/速度/加速度,由视觉伺服输出
@@ -99,13 +102,15 @@ private:
     double servo_start_time_ = 0.0;                                                             // 首次进入伺服的时刻
     double servo_start_x_ = 0.0, servo_start_y_ = 0.0;                                           // 启动平滑的起始水平位置
     uint32_t detection_seq_ = 0;                                                                // 检测帧序号(每帧有效视觉+1)
+    std::deque<geometry_msgs::msg::PoseStamped> pose_queue_;                                    // 待处理的视觉帧队列(回调只入队)
+    double last_enqueued_stamp_ = -1.0;                                                         // 最近入队帧的图像时间戳,防重复/回跳
+    double last_consumed_stamp_ = -1.0;                                                         // 最近成功消费帧的图像时间戳
 
     double last_cmd_sec_ = 0.0;          // 周期指令节流
     double last_disarm_sec_ = 0.0;       // 触地上锁指令节流
     double last_tick_sec_ = 0.0;         // 上一拍 tick 的时刻,用来算真实周期(下降速度按它积分)
     int last_try_cout_ = 0;            // 上次打印的尝试次数,避免重复打印
     bool alt_reached_ = false;        // 当前高度是否达到目标高度,用于升高后再给一段时间来捕获标记
-    rclcpp::Time last_marker_time_{0, 0, RCL_ROS_TIME};                                         // 上一帧标记的时间,判标记新鲜度
     rclcpp::Time last_odom_time_{0, 0, RCL_ROS_TIME};                                           // 上一帧里程计的时间,判里程计断流
-    double marker_stamp = 0.0;                                                                  // 图像时间戳,供差分用                                    
+    double marker_stamp = 0.0;                                                                  // 最近成功处理帧的图像时间戳(仿真/系统时钟,与节点时钟同源)
 };

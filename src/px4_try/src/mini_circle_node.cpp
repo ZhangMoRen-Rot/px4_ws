@@ -3,6 +3,8 @@
 #include <algorithm>
 #include <chrono>
 #include <cmath>
+#include <sstream>
+#include <stdexcept>
 
 #include <tf2_geometry_msgs/tf2_geometry_msgs.h>
 #include <rcl_interfaces/msg/parameter_descriptor.hpp>
@@ -155,10 +157,9 @@ MiniCircleNode::MiniCircleNode() : Node("mini_circle")
             const double v = get_parameter(name).as_double();
             if(!std::isfinite(v) || v < lo || v > hi)
             {
-                RCLCPP_ERROR(get_logger(),
-                    "参数 %s=%.6g 非法(允许范围 [%.6g, %.6g])，使用默认值 %.6g",
-                    name, v, lo, hi, def);
-                return def;
+                std::ostringstream oss;
+                oss << "参数 " << name << "=" << v << " 非法(允许范围 [" << lo << ", " << hi << "])";
+                throw std::runtime_error(oss.str());
             }
             return v;
         };
@@ -167,9 +168,9 @@ MiniCircleNode::MiniCircleNode() : Node("mini_circle")
             const int v = static_cast<int>(get_parameter(name).as_int());
             if(v < lo)
             {
-                RCLCPP_ERROR(get_logger(),
-                    "参数 %s=%d 非法(必须 >= %d)，使用默认值 %d", name, v, lo, def);
-                return def;
+                std::ostringstream oss;
+                oss << "参数 " << name << "=" << v << " 非法(必须 >= " << lo << ")";
+                throw std::runtime_error(oss.str());
             }
             return v;
         };
@@ -283,6 +284,9 @@ void MiniCircleNode::tick()
         RCLCPP_WARN(get_logger(), "里程计恢复,任务继续;断流时长不计入各状态超时");
     }
 
+    // 所有状态都消费视觉队列,防止未进入 MISSION 时积压;TF 未就绪时留到下一拍。
+    drain_pose_queue(now_sec);
+
     const double alt = ground_z_ - odom_.position[2];      //当前高度
     publish_offboard_mode();                               // 持续发送心跳
 
@@ -337,6 +341,7 @@ void MiniCircleNode::tick()
             if (mo.reset_filter)
             {
                 servo_.reset();
+                pose_queue_.clear();
                 servo_started_ = false;
                 has_target_yaw_ = false;
                 target_yawspeed_ = 0.0;
@@ -345,9 +350,9 @@ void MiniCircleNode::tick()
                 last_board_yaw_time_ = -1.0;
                 RCLCPP_INFO(get_logger(), "重捕成功: 重置滤波器并平滑接入");
             }
-            // 视觉回调已经按图像时间戳逐帧更新 KF；这里只把最近状态外推到当前 tick。
-            // age 用节点时钟(墙钟)计算,表示“这帧结果已经等了多久”。
-            const double age = std::max(0.0, (now() - last_marker_time_).seconds());
+            // 视觉帧已经按图像时间戳逐帧更新 KF；这里把最近状态从图像时刻外推到当前 tick。
+            // 节点时钟与图像时间戳同源(仿真用 /clock，真机用系统时钟)。
+            const double age = has_processed_pose_ ? std::max(0.0, now_sec - marker_stamp) : 0.0;
             const auto t = servo_.predict(pose2d(), age, ground_z_, target_altitude_);
             if (!servo_started_)
             {
@@ -580,113 +585,168 @@ bool MiniCircleNode::odom_fresh() const                 //里程计是否还在�
     //                     tx_/ty_/tz_ 全是 0,这时候绝不能发轨迹点(会把飞机往原点拽);
     //   last_odom_time_ —— 最近还活着没有。回调里每帧刷新,断流后差值会一直涨。
     // 比较用的是节点自己的时钟,和 tick 里的 now() 同一时基,
-    // 不去碰消息里那个 PX4 开机计时(单位 µs,跟 ROS 时间不同源)。
+    // 不去碰 PX4 消息里自带的 timestamp(当前环境实测为 epoch 微秒,与 ROS 时间格式不同)。
     return has_odom_ && (now() - last_odom_time_).seconds() <= odom_stale_timeout_;
 }
 
-void MiniCircleNode::marker_get()                        // 只做新鲜度判定;TF 与滤波更新在图像回调里
+void MiniCircleNode::marker_get()                        // 只做新鲜度判定;TF 与滤波更新在 tick 的队列消费里
 {
-    // 视觉帧的 TF 转换、板姿态偏航计算和 KF 更新都已经在 handle_marker_pose() 中完成。
-    // 这里只检查最近一次有效帧是否还新鲜，避免把过期视觉状态继续用于任务判定。
-    if (aruco_pose_.header.frame_id.empty() ||
-        (now() - last_marker_time_).seconds() > marker_stale_timeout_)
+    const double now_sec = now().seconds();
+    marker_detected_ = has_processed_pose_ && (now_sec - marker_stamp <= marker_stale_timeout_);
+    if (!marker_detected_)
     {
-        marker_detected_ = false;
         board_yaw_valid_ = false;
     }
 }
 
 void MiniCircleNode::handle_marker_pose(const geometry_msgs::msg::PoseStamped & msg)
 {
-    // 图像回调(~15Hz):每帧立即做 TF 转换并更新 KF，而不是等 10Hz tick 只取最新一帧。
-    aruco_pose_ = msg;
-    const auto &pp = msg.pose.position;
-    last_marker_dist_ = std::sqrt(pp.x * pp.x + pp.y * pp.y + pp.z * pp.z);
-    board_yaw_valid_ = false;
-
+    // 图像回调(~15Hz):只入队,不做 TF/滤波,避免阻塞单线程 executor。
     if (msg.header.frame_id.empty())
-    {
-        marker_detected_ = false;
         return;
+
+    const double st = rclcpp::Time(msg.header.stamp).seconds();
+    if (!std::isfinite(st) || st <= 0.0)
+        return;
+
+    // 时间戳大幅回跳(例如仿真重置):丢弃旧队列并重置依赖时间戳的状态。
+    if (last_enqueued_stamp_ >= 0.0 && st + 1.0 < last_enqueued_stamp_)
+    {
+        pose_queue_.clear();
+        last_consumed_stamp_ = -1.0;
+        has_processed_pose_ = false;
+        has_board_yaw_prev_ = false;
+        board_yaw_rate_ = 0.0;
+        board_yaw_valid_ = false;
+        servo_.reset();
+        last_enqueued_stamp_ = st;
+    }
+    else
+    {
+        if (last_enqueued_stamp_ >= 0.0 && st <= last_enqueued_stamp_ + 1e-9)
+            return;   // 重复/乱序旧帧
+        last_enqueued_stamp_ = st;
     }
 
-    geometry_msgs::msg::PoseStamped marker_in_base;
-    geometry_msgs::msg::PoseStamped marker_in_world;
-    try
+    while (pose_queue_.size() >= 15)
+        pose_queue_.pop_front();
+    pose_queue_.push_back(msg);
+}
+
+void MiniCircleNode::drain_pose_queue(double now_sec)
+{
+    constexpr double kMaxBacklogAge = 0.25;
+    while (!pose_queue_.empty())
     {
-        tf_buffer_->transform(msg, marker_in_base, "base_link", tf2::durationFromSec(0.1));
+        const auto & msg = pose_queue_.front();
+        const double st = rclcpp::Time(msg.header.stamp).seconds();
+
+        // 过期或已处理过的帧直接丢弃,避免队列追不上实时数据。
+        if (st <= last_consumed_stamp_ + 1e-9 || now_sec - st > kMaxBacklogAge)
+        {
+            pose_queue_.pop_front();
+            continue;
+        }
+
+        const std::string frame = msg.header.frame_id;
+        if (frame.empty())
+        {
+            pose_queue_.pop_front();
+            continue;
+        }
+
+        // 先非阻塞检查 TF 是否就绪;未就绪留在队列里,下一拍再试,绝不等待。
+        const rclcpp::Time stamp(msg.header.stamp);
+        if (!tf_buffer_->canTransform("base_link", frame, stamp, tf2::durationFromSec(0.0)) ||
+            !tf_buffer_->canTransform("local_origin", frame, stamp, tf2::durationFromSec(0.0)))
+        {
+            break;
+        }
+
+        geometry_msgs::msg::PoseStamped marker_in_base;
+        geometry_msgs::msg::PoseStamped marker_in_world;
+        try
+        {
+            tf_buffer_->transform(msg, marker_in_base, "base_link", tf2::durationFromSec(0.0));
+            tf_buffer_->transform(msg, marker_in_world, "local_origin", tf2::durationFromSec(0.0));
+        }
+        catch (const tf2::TransformException & ex)
+        {
+            RCLCPP_WARN_THROTTLE(get_logger(), *get_clock(), 5000, "TF 转换失败(丢弃该帧):%s", ex.what());
+            pose_queue_.pop_front();
+            continue;
+        }
+
         // base_link 是 FLU(y 朝左),VisionServo 里按 FRD(y 朝右)旋到 NED,所以 y 要取反
         marker_dx_ = marker_in_base.pose.position.x;
         marker_dy_ = -marker_in_base.pose.position.y;
 
         // 必须查 local_origin 而不是 world。
         // world = Gazebo 世界原点，local_origin = PX4 起飞点原点(与 odom.position 同系)。
-        tf_buffer_->transform(msg, marker_in_world, "local_origin", tf2::durationFromSec(0.1));
         // local_origin 是 ENU(x东 y北 z天)，VisionServo 与 odom 都在 NED(x北 y东 z地)。
         marker_wx_ = marker_in_world.pose.position.y;   // NED x = ENU y
         marker_wy_ = marker_in_world.pose.position.x;   // NED y = ENU x
-    }
-    catch (const tf2::TransformException &ex)
-    {
-        RCLCPP_WARN_THROTTLE(get_logger(), *get_clock(), 5000, "TF 转换失败:%s", ex.what());
-        marker_detected_ = false;
-        return;
-    }
 
-    // 板子固定在小车上，板 +x 方向就是小车车头方向；直接用板姿态求偏航，比速度方向稳。
-    const auto &q = marker_in_world.pose.orientation;
-    const double qn = std::sqrt(q.x * q.x + q.y * q.y + q.z * q.z + q.w * q.w);
-    if (std::isfinite(qn) && qn > 1e-9)
-    {
-        const double qx = q.x / qn, qy = q.y / qn, qz = q.z / qn, qw = q.w / qn;
-        const double xx = qx * qx, yy = qy * qy, zz = qz * qz;
-        const double xy = qx * qy, zw = qz * qw;
-        // 旋转矩阵第一列 = 板 +x 轴在 local_origin(ENU) 下的方向
-        const double x_axis_x = 1.0 - 2.0 * (yy + zz);
-        const double x_axis_y = 2.0 * (xy + zw);
-        // 旋转矩阵第三列 z 分量 = 板法向在 ENU 下的 z 分量；倾斜/平面歧义时剔除
-        const double normal_z = 1.0 - 2.0 * (xx + yy);
-        if (std::isfinite(x_axis_x) && std::isfinite(x_axis_y) &&
-            std::isfinite(normal_z) && normal_z > 0.85)
+        const auto & pp = msg.pose.position;
+        last_marker_dist_ = std::sqrt(pp.x * pp.x + pp.y * pp.y + pp.z * pp.z);
+        aruco_pose_ = msg;
+        board_yaw_valid_ = false;
+
+        // 板子固定在小车上，板 +x 方向就是小车车头方向；直接用板姿态求偏航，比速度方向稳。
+        const auto & q = marker_in_world.pose.orientation;
+        const double qn = std::sqrt(q.x * q.x + q.y * q.y + q.z * q.z + q.w * q.w);
+        if (std::isfinite(qn) && qn > 1e-9)
         {
-            const double yaw_enu = std::atan2(x_axis_y, x_axis_x);
-            const double yaw_ned = wrapPi(M_PI_2 - yaw_enu);
-            board_yaw_ned_ = yaw_ned;
-            board_yaw_valid_ = true;
+            const double qx = q.x / qn, qy = q.y / qn, qz = q.z / qn, qw = q.w / qn;
+            const double xx = qx * qx, yy = qy * qy, zz = qz * qz;
+            const double xy = qx * qy, zw = qz * qw;
+            // 旋转矩阵第一列 = 板 +x 轴在 local_origin(ENU) 下的方向
+            const double x_axis_x = 1.0 - 2.0 * (yy + zz);
+            const double x_axis_y = 2.0 * (xy + zw);
+            // 旋转矩阵第三列 z 分量 = 板法向在 ENU 下的 z 分量；倾斜/平面歧义时剔除
+            const double normal_z = 1.0 - 2.0 * (xx + yy);
+            if (std::isfinite(x_axis_x) && std::isfinite(x_axis_y) &&
+                std::isfinite(normal_z) && normal_z > 0.85)
+            {
+                const double yaw_enu = std::atan2(x_axis_y, x_axis_x);
+                const double yaw_ned = wrapPi(M_PI_2 - yaw_enu);
+                board_yaw_ned_ = yaw_ned;
+                board_yaw_valid_ = true;
 
-            const double stamp = rclcpp::Time(msg.header.stamp).seconds();
-            if (has_board_yaw_prev_ && stamp > board_yaw_prev_stamp_ + 1e-6)
-            {
-                const double dt_b = stamp - board_yaw_prev_stamp_;
-                if (dt_b > 0.02 && dt_b < 0.5)
+                if (has_board_yaw_prev_ && st > board_yaw_prev_stamp_ + 1e-6)
                 {
-                    double omega_raw = wrapPi(yaw_ned - board_yaw_prev_) / dt_b;
-                    omega_raw = std::max(-1.5, std::min(1.5, omega_raw));
-                    const double beta = 1.0 - std::exp(-dt_b / 0.25);
-                    board_yaw_rate_ += beta * (omega_raw - board_yaw_rate_);
+                    const double dt_b = st - board_yaw_prev_stamp_;
+                    if (dt_b > 0.02 && dt_b < 0.5)
+                    {
+                        double omega_raw = wrapPi(yaw_ned - board_yaw_prev_) / dt_b;
+                        omega_raw = std::max(-1.5, std::min(1.5, omega_raw));
+                        const double beta = 1.0 - std::exp(-dt_b / 0.25);
+                        board_yaw_rate_ += beta * (omega_raw - board_yaw_rate_);
+                    }
+                    else if (dt_b >= 0.5)
+                    {
+                        board_yaw_rate_ = 0.0;
+                    }
                 }
-                else if (dt_b >= 0.5)
+                if (!has_board_yaw_prev_ || st != board_yaw_prev_stamp_)
                 {
-                    board_yaw_rate_ = 0.0;
+                    board_yaw_prev_ = yaw_ned;
+                    board_yaw_prev_stamp_ = st;
+                    has_board_yaw_prev_ = true;
                 }
-            }
-            if (!has_board_yaw_prev_ || stamp != board_yaw_prev_stamp_)
-            {
-                board_yaw_prev_ = yaw_ned;
-                board_yaw_prev_stamp_ = stamp;
-                has_board_yaw_prev_ = true;
             }
         }
+
+        marker_stamp = st;
+        has_marker_ = true;
+        has_processed_pose_ = true;
+        last_consumed_stamp_ = st;
+        ++detection_seq_;
+
+        // 每帧都喂给 KF(用图像时间戳),tick 只负责外推和发布。
+        servo_.update_measurement({marker_wx_, marker_wy_}, st);
+        pose_queue_.pop_front();
     }
-
-    marker_stamp = rclcpp::Time(msg.header.stamp).seconds();
-    has_marker_ = true;
-    last_marker_time_ = now();
-    marker_detected_ = true;
-    ++detection_seq_;
-
-    // 每帧都喂给 KF(用图像时间戳)，而不是等 tick 再取最后一帧。
-    servo_.update_measurement({marker_wx_, marker_wy_}, marker_stamp);
 }
 
 void MiniCircleNode::report_landing_error()

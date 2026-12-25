@@ -6,7 +6,7 @@
 
 ### 1.1 视觉伺服 / KF（`vision_servo.hpp` 的 `VisionServoParams`）
 
-视觉伺服参数通过 ROS 参数（`vision.*`）在启动时读取一次并设为只读，默认值在 `VisionServoParams` 中定义；默认 YAML 为 `src/px4_try/config/servo_params.yaml`。做单变量实验时复制该 YAML、修改后通过 launch 参数 `servo_params_file:=/path/to/xxx.yaml` 传入，不需要重新编译，也不会在飞行中动态改参。启动日志会打印 `VisionServo参数: ...`，bag 的 `/rosout` 可追溯。
+视觉伺服参数通过 ROS 参数（`vision.*`）在启动时读取一次并设为只读，默认值在 `VisionServoParams` 中定义；默认 YAML 为 `src/px4_try/config/servo_params.yaml`。做单变量实验时复制该 YAML、修改后通过 launch 参数 `servo_params_file:=/path/to/xxx.yaml` 传入，不需要重新编译，也不会在飞行中动态改参。启动日志会打印 `VisionServo参数: ...`，bag 的 `/rosout` 可追溯。非法参数（如 `vision.kf_r_std<=0`、`vision.kf_recover<1`）会直接 `FATAL` 报错退出，不再静默回退默认值。
 
 | ROS 参数 | 当前值 | 作用 |
 |---|---:|---|
@@ -33,7 +33,8 @@
 
 - KF 状态 `[px, py, vx, vy, ax, ay]`，NED/local_origin 水平系。
 - F 为匀加速模型；Q 为连续白 jerk 离散化。
-- 视觉回调逐帧用图像时间戳更新 KF：`0.02 < dt < 0.5` 正常更新；`dt >= 0.5` 直接用当前测量重初始化，避免旧状态被连续 NIS 拒绝；`dt <= 0.02` 重复/异常时间戳跳过。tick 用最近一帧状态按 age 做匀加速外推，最多外推到 0.45s（小于 marker stale 0.5s）。
+- 视觉回调只把 `/aruco/pose` 入队（过滤非有限/重复时间戳，队列上限 15），不查 TF、不更新 KF，避免阻塞单线程 executor。10Hz tick 内 `drain_pose_queue()` 非阻塞消费：`canTransform(..., 0)` 未就绪则留到下一拍，就绪后零超时 TF 转换，逐帧用图像时间戳更新 KF。
+- KF 更新规则：`0.02 < dt < 0.5` 正常更新；`dt >= 0.5` 直接用当前测量重初始化，避免旧状态被连续 NIS 拒绝；`dt <= 0.02` 重复/异常时间戳跳过。tick 用最近一帧状态按 `age = now_sec - marker_stamp`（最近成功处理帧的图像时间戳）做匀加速外推，最多外推到 0.45s（小于 marker stale 0.5s）。
 - 跳变门限用于拒绝异常测量（旧 α-β-γ 路径使用 `0.45*dt+0.03`，超限重置位置/加速度但不重置速度）。
 - 相位超前：`omega = min(acc/speed, 2.0)`，旋转角 `phi = copysign(omega*acc_phase_lead, cross)`，限幅 ±0.7 rad；条件 `speed>0.03 && acc>0.005 && |cross|>0.3*speed*acc`。
 - 位置输出默认使用 KF 滤波位置 `fx_/fy_` + 速度外推 + `predict_time`；`vision.use_kf_position=false` 时回退原始 `wx_/wy_` 做 A/B。
@@ -46,7 +47,7 @@
 | `search_timeout` | 5.0 | 起飞后搜索超时 |
 | `arrive_dist` | 0.1 | 对准完成阈值（m） |
 | `align_hold_time` | 2.0 | 连续稳定对准多久后开始下降（s） |
-| `align_timeout` | 20.0 | 对准阶段总超时（s）；超时仍不稳定则任务失败并转安全降落 |
+| `align_timeout` | 20.0 | 进入 TRACKING 后的对准总预算（s），不因短暂达标重置；超时仍未稳定对准则 FAILED 并受控转 PX4 LAND；`<=0` 关闭。真机需确认 PX4 failsafe/落地条件 |
 | `lost_timeout` | 3.0 | 旧 `LOST` 状态超时；当前主路径走 `REACQUIRE` |
 | `descend_rate` | 0.3 | 下降段速度（m/s） |
 | `land_alt` | 1.2 | 低空保持高度（m） |
