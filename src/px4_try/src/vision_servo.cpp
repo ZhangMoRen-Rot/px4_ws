@@ -223,6 +223,14 @@ void VisionServo::update_measurement(const Offset2D& marker_world, double marker
                     const double raw_vy = (wy_ - pret_mw_y_) / dt;
                     vx_f_ = p_.alpha * raw_vx + (1.0 - p_.alpha) * vx_f_;
                     vy_f_ = p_.alpha * raw_vy + (1.0 - p_.alpha) * vy_f_;
+                    // 一阶低通只平滑速度,位置直接用当前测量;否则默认 use_kf_position=true 会把位置锁死在首帧
+                    fx_ = wx_;
+                    fy_ = wy_;
+                }
+                else
+                {
+                    fx_ = wx_;
+                    fy_ = wy_;
                 }
             }
         }

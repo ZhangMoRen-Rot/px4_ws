@@ -584,8 +584,8 @@ bool MiniCircleNode::odom_fresh() const                 //里程计是否还在�
     //   has_odom_      —— 起过流没有。首帧到来之前 ground_set_ 还是 false,
     //                     tx_/ty_/tz_ 全是 0,这时候绝不能发轨迹点(会把飞机往原点拽);
     //   last_odom_time_ —— 最近还活着没有。回调里每帧刷新,断流后差值会一直涨。
-    // 比较用的是节点自己的时钟,和 tick 里的 now() 同一时基,
-    // 不去碰 PX4 消息里自带的 timestamp(当前环境实测为 epoch 微秒,与 ROS 时间格式不同)。
+    // 比较用的是节点自己的时钟,和 tick 里的 now() 同一时基;
+    // PX4 消息 timestamp 为 epoch 微秒,这里不混用消息时钟计算断流时长。
     return has_odom_ && (now() - last_odom_time_).seconds() <= odom_stale_timeout_;
 }
 
@@ -779,7 +779,7 @@ void MiniCircleNode::publish_setpoint()                    //发布轨迹点
     // PX4 的 PositionControl 逐分量处理 NaN(addIfNotNanVector3f),
     // 所以「位置 + 前馈速度」可以同时生效:vel_sp = v_ff + Kp*(pos_sp - pos)。
     sp.velocity = {static_cast<float>(t_vx_), static_cast<float>(t_vy_), NAN};
-    // x/y 前馈 α-β-γ 估计的加速度; z 留 NAN,高度仍由 position[2] 控制
+    // x/y 前馈加速度(默认 CA-KF 估计 + 相位超前); z 留 NAN,高度仍由 position[2] 控制
     sp.acceleration = {static_cast<float>(t_ax_), static_cast<float>(t_ay_), NAN};
     sp.jerk = {NAN, NAN, NAN};
     sp.yaw = has_target_yaw_ ? static_cast<float>(target_yaw_) : NAN;

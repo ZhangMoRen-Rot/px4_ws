@@ -6,6 +6,7 @@
 
 ## 文档导航
 
+- [docs/final_report.md](docs/final_report.md)：项目完整报告（目标、架构、实验结论、限制与教学路线）
 - [docs/quickstart.md](docs/quickstart.md)：从零恢复环境、编译、运行、预期日志
 - [docs/architecture.md](docs/architecture.md)：数据流、TF/坐标约定、话题、KF、状态机、安全策略
 - [docs/tuning.md](docs/tuning.md)：完整参数表、调参顺序、历史实验结论
