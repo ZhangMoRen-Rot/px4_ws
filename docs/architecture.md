@@ -183,7 +183,7 @@ KF 输出后：
 
 ## 8. 任务状态机
 
-`MissionStateMachine` 状态：`SEARCHING`、`TRACKING`、`DESCENDING`、`HOLD`、`FINAL_DESCENT`、`REACQUIRE`、`RESEARCH`、`LOST`、`LANDING`（其中 `LOST`/`LANDING` 为保留/未走主路径）。
+`MissionStateMachine` 状态：`SEARCHING`、`TRACKING`、`DESCENDING`、`HOLD`、`FINAL_DESCENT`、`REACQUIRE`、`RESEARCH`、`LOST`（其中 `LOST` 为保留/未走主路径）。`set()` 是私有迁移入口，外部只在 `start_mission` 上升沿调用 `start_search(now)`；节点不再直接指定任务状态。`FlightStateMachine` 进入 `LAND` 后，任务状态机自然不再 tick，不再需要 `LANDING` 占位状态。
 
 ### 8.1 正常流程
 
@@ -252,7 +252,7 @@ WAIT (1s)
 - 爬升/任务中如果 PX4 退出 Offboard，直接进入 `LAND` 并报错。
 - 起飞超时 20 s → `LAND`。
 - `LAND` 状态中 1 Hz 节流重发 `NAV_LAND`（当 `status_.nav_state != AUTO_LAND` 时）。
-- 里程计看门狗：`odom_stale_timeout=0.5s` 没收到 odom → 冻结状态机、停止发 setpoint（但继续发心跳），避免用过期位置决策；断流超过 `odom_lost_land_timeout=3s` 强制降落；恢复后 rebase 状态机计时。
+- 里程计看门狗：`odom_stale_timeout=0.5s` 没收到 odom 时，节点把连续断流秒数作为事实 `FlightInput.odom_stale_sec` 传入 `FlightStateMachine::tick`。状态机全局守卫在已解锁且断流超过 `odom_lost_land_timeout=3s` 时强制转 `LAND` 并输出 `force_land_event`；未超阈值时输出 `publish_setpoint=false` 冻结迁移。节点只负责继续发心跳、不发 setpoint、按 1Hz 重发 LAND；恢复后调用 rebase 补偿任务计时。
 - 起飞点：第一帧 odom 的 x/y/z 作为 `start_x_/start_y_/ground_z_`。
 
 ## 10. 触地与主动上锁兜底

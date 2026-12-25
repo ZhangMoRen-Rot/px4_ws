@@ -44,18 +44,18 @@ struct MissionConfig{
 };
 // SEARCHING --搜索超时--> RESEARCH(升高) --到位--> 在 RESEARCH 里重新计满窗口
 // TRACKING <-> LOST;DONE / FAILED 由本状态机返回
-// LANDING 由外部(飞行状态机)切入,本状态机不再推进
+// 本状态机只在飞行状态机处于 MISSION 时被 tick;进入 LAND 后自然不再推进。
 class MissionStateMachine {
 public:
-    enum class State { SEARCHING, TRACKING, DESCENDING, HOLD, FINAL_DESCENT, REACQUIRE, RESEARCH, LOST, LANDING};
+    enum class State { SEARCHING, TRACKING, DESCENDING, HOLD, FINAL_DESCENT, REACQUIRE, RESEARCH, LOST };
 
     // 输入:本拍是否检测到标记、到标记的水平距离(m)、离地高度(m),当前时间(秒)、
     //      检测序号、是否已到达目标高度(由节点层算好传入)
     MissionOutput tick(bool detected, double dist, double alt, double now,
         uint32_t sample_id, bool alt_reached, bool contact, double last_seen_dist, const MissionConfig& cfg);
 
-    // 外部强制切状态(飞行状态机开始/结束任务时用)
-    void set(State s, double now);
+    // 飞行状态机 start_mission 上升沿调用(节点层只触发一次开始)。
+    void start_search(double now) { set(State::SEARCHING, now); }
     // 数据断流恢复后调用:当前观察窗口从此刻重算,断流时长不计入超时预算。
     // 没有这一步的话,断流 6 秒恢复后 el 直接跳 6 秒,搜索窗口(5s)会立刻
     // 判成"搜索超时"去升高,而那段时间画面根本没在推进,纯属误判。
@@ -63,6 +63,8 @@ public:
     State state() const { return state_; };
 
 private:
+    // 内部唯一状态迁移入口;外部不再直接指定任务状态。
+    void set(State s, double now);
     State state_ = State::SEARCHING;
     double median_dist() const;                 //中值滤波,来提高无人机降落的稳定性
     void update_dist_sample(double dist, uint32_t sample_id); // 用新检测样本更新中值窗口

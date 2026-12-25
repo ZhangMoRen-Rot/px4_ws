@@ -11,6 +11,37 @@ void FlightStateMachine::enter(FlightState s, double now)
 FlightOutput FlightStateMachine::tick(const FlightInput& in)
 {
     FlightOutput out;
+
+    // 全局断流守卫:事实(odom_stale_sec)由节点传入,状态机是唯一决定迁移的地方。
+    // 已解锁且断流超过阈值时,无论当前处于哪个任务阶段,都只能是 LAND。
+    if (state_ != FlightState::LAND && state_ != FlightState::DONE &&
+        in.armed && in.odom_stale_sec > in.odom_lost_land_timeout)
+    {
+        enter(FlightState::LAND, in.now);
+        out.error = true;
+        out.log = "里程计断流超时,强制降落";
+        out.force_land_event = true;
+        return out;
+    }
+
+    // 已进入 LAND 后即使里程计仍断流,也要能响应 PX4 自动上锁进入 DONE;
+    // 否则强降后 odom 一直不恢复,会永远卡在 LAND。
+    if (state_ == FlightState::LAND && !in.armed)
+    {
+        enter(FlightState::DONE, in.now);
+        FlightOutput done_out;
+        done_out.log = "已落地并上锁";
+        return done_out;
+    }
+
+    // 尚未达到强降阈值:冻结迁移(不推进超时窗口),本拍不允许发 setpoint。
+    // DONE 状态仍需在断流时继续走 2s 计时以正常 shutdown。
+    if (in.odom_stale_sec > 0.0 && state_ != FlightState::DONE)
+    {
+        out.publish_setpoint = false;
+        return out;
+    }
+
     const double el = in.now - enter_time_;
 
     switch (state_)
@@ -96,11 +127,6 @@ FlightOutput FlightStateMachine::tick(const FlightInput& in)
             }
             break;
         case FlightState::LAND:
-            if (!in.armed)
-            {
-                enter(FlightState::DONE, in.now);
-                out.log = "已落地并上锁";
-            }
             break;
         case FlightState::DONE:
             if (el > 2.0)

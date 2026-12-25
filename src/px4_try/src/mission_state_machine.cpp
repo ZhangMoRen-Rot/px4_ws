@@ -360,8 +360,6 @@ MissionOutput MissionStateMachine::tick(bool detected, double dist, double alt, 
                 out.servo = true;
             }
             break;
-        case State::LANDING:
-            break;
     }
     return out;
 }

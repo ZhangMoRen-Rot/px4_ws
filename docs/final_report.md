@@ -140,7 +140,8 @@ Gazebo / TurtleBot3：move_pad.py 发 /cmd_vel 让小车绕圈；板固定在车
 ## 6. 任务状态机与安全策略
 
 - **FlightStateMachine**：WAIT → STREAM → OFFBOARD_REQ → ARM_REQ → TAKEOFF → MISSION → LAND → DONE。
-- **MissionStateMachine**：SEARCHING → TRACKING → DESCENDING → HOLD → FINAL_DESCENT → LANDING；异常时进入 REACQUIRE/RESEARCH，必要时返回 FAILED 触发 PX4 LAND。
+- **MissionStateMachine**：SEARCHING → TRACKING → DESCENDING → HOLD → FINAL_DESCENT；异常时进入 REACQUIRE/RESEARCH，必要时返回 FAILED 触发 PX4 LAND。`FINAL_DESCENT` 完成或失败后由飞行状态机切到 `LAND`，不存 `LANDING` 占位状态；任务状态机只在飞行状态机处于 `MISSION` 时被 tick。
+- **状态所有权**：任务状态机的 `set()` 已私有化，外部只在 `start_mission` 上升沿调用 `start_search(now)`；里程计断流作为 `FlightInput.odom_stale_sec` 事实传入，由 `FlightStateMachine` 全局守卫统一决定冻结/强制转 `LAND`，节点只执行心跳、LAND 重发和停止 setpoint。
 
 关键策略：
 

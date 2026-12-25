@@ -220,6 +220,24 @@ void MiniCircleNode::tick()
     const double dt = std::min(std::max(now_sec - last_tick_sec_, 0.0), 0.5);
     last_tick_sec_ = now_sec;
 
+    auto make_flight_input = [&](double stale_sec) {
+        px4_try::FlightInput in;
+        in.offboard = (status_.nav_state == VehicleStatus::NAVIGATION_STATE_OFFBOARD);
+        in.armed = (status_.arming_state == VehicleStatus::ARMING_STATE_ARMED);
+        in.mission_done = mission_done_;
+        in.mission_failed = mission_failed_;
+        in.pos_z = odom_.position[2];
+        in.ground_z = ground_z_;
+        in.target_altitude = target_altitude_;
+        in.now = now_sec;
+        in.odom_stale_sec = stale_sec;
+        in.odom_lost_land_timeout = odom_lost_land_timeout_;
+        return in;
+    };
+
+    px4_try::FlightOutput fo;
+    const bool odom_paused = !odom_fresh();
+
     // ---------- 里程计看门狗 ----------
     // 里程计是这个节点的唯一位置来源。它一旦断流,odom_ 就永远停在最后一帧,
     // 之后每一拍算出来的高度、水平误差、伺服目标,全是在用过期数据外推,
@@ -235,7 +253,7 @@ void MiniCircleNode::tick()
     //      短时间断流下,悬停比触发 failsafe 安全得多。
     //   4. 但"悬停"只是短期策略:如果一直等不到恢复(超过 odom_lost_land_timeout_),
     //      就放弃等待、强制降落,见下面 if 里的处理。
-    if(!odom_fresh())
+    if(odom_paused)
     {
         const double lost_sec = (now() - last_odom_time_).seconds();
 
@@ -244,33 +262,31 @@ void MiniCircleNode::tick()
         odom_lost_ = true;                 // 记下"这次断过流",恢复时要补一步 rebase
         publish_offboard_mode();
 
-        // 要不要强制降落,用"是否还解着锁"来判断:
-        //   · 没解锁 —— 说明还在 WAIT/STREAM 阶段,压根没起飞,断流只是通信问题,
-        //     这时候发降落没有意义,继续等就好;
-        //   · 已解锁 —— 飞机在空中,继续悬停等一个可能永远不回来的里程计,
-        //     唯一的结果就是把电量耗光。所以超过阈值就让它落地。
-        if(lost_sec > odom_lost_land_timeout_ &&
-           status_.arming_state == VehicleStatus::ARMING_STATE_ARMED)
+        // 把断流事实交给飞行状态机:它统一决定是冻结等待还是强降(LAND)。
+        // 节点只做执行器:打印日志、按 1Hz 重发 LAND、继续心跳;不发 setpoint。
+        fo = fsm_.tick(make_flight_input(lost_sec));
+        if (fo.force_land_event)
         {
-            if(fsm_.state() != px4_try::FlightState::LAND)     // 只在刚判定时切换一次
-            {
-                fsm_.force_land(now_sec);
-                msm_.set(px4_try::MissionStateMachine::State::LANDING, now_sec);
-                last_cmd_sec_ = 0.0;                           // 清掉节流,让第一发降落指令这一拍就发出去
-                RCLCPP_ERROR(get_logger(),
-                    "里程计断流 %.1f s 仍未恢复,放弃等待,强制降落", lost_sec);
-            }
-            // 断流期间 PX4 可能刚好处在模式切换,第一发指令会被丢掉,所以按 1Hz 重发。
-            // 注意这里仍然不发 setpoint:没有位置反馈,发出去的目标点没有意义,
-            // 交给 PX4 自己的降落控制器就够了。
-            if(now_sec - last_cmd_sec_ > 1.0)
-            {
-                last_cmd_sec_ = now_sec;
-                send_land();
-            }
+            last_cmd_sec_ = 0.0;   // 清掉节流,让第一发降落指令这一拍就发出去
         }
-        return;
+        // 断流期间 PX4 可能刚好处在模式切换,第一发指令会被丢掉,所以按 1Hz 重发。
+        if (fsm_.state() == px4_try::FlightState::LAND &&
+            status_.arming_state == VehicleStatus::ARMING_STATE_ARMED &&
+            now_sec - last_cmd_sec_ > 1.0)
+        {
+            last_cmd_sec_ = now_sec;
+            send_land();
+        }
+        // 仍在空中/任务中时冻结返回;若已进入 LAND/DONE,继续走公共的日志、
+        // 周期指令和上锁/shutdown 处理(否则断流不恢复会永远卡在 LAND)。
+        if (fsm_.state() != px4_try::FlightState::LAND &&
+            fsm_.state() != px4_try::FlightState::DONE)
+        {
+            return;
+        }
     }
+    else
+    {
     // 断流恢复后的第一拍。两个状态机的超时都是 (now - enter_time_) 算出来的,
     // 断流那几秒如果默认留在 enter_time_ 里,恢复后会一次性"跳表":
     // 搜索窗口(5s)立刻判超时去升高、对准窗口(20s)凭空少掉一大截。
@@ -474,18 +490,9 @@ void MiniCircleNode::tick()
         tz_ = ground_z_ - target_altitude_;   // 任务期间恒定高度
     }
 
-    // 飞行状态机:把 px4 消息翻译成纯值喂进去
-    px4_try::FlightInput in;
-    in.offboard = (status_.nav_state == VehicleStatus::NAVIGATION_STATE_OFFBOARD);
-    in.armed = (status_.arming_state == VehicleStatus::ARMING_STATE_ARMED);
-    in.mission_done = mission_done_;
-    in.mission_failed = mission_failed_;
-    in.pos_z = odom_.position[2];
-    in.ground_z = ground_z_;
-    in.target_altitude = target_altitude_;
-    in.now = now_sec;
-
-    const auto fo = fsm_.tick(in);
+    // 飞行状态机:把 px4 消息翻译成纯值喂进去(正常路径 stale_sec=0)
+    fo = fsm_.tick(make_flight_input(0.0));
+    }
     if (fo.log)
     {
         if (fo.error) RCLCPP_ERROR(get_logger(), "%s", fo.log);
@@ -493,12 +500,13 @@ void MiniCircleNode::tick()
     }
     if (fo.start_mission)
     {
-        msm_.set(px4_try::MissionStateMachine::State::SEARCHING, now_sec);
+        msm_.start_search(now_sec);
         RCLCPP_INFO(get_logger(), "   [MISSION] %s", fo.mission_log);
     }
     if (fo.end_mission)
     {
-        msm_.set(px4_try::MissionStateMachine::State::LANDING, now_sec);
+        // 进入 LAND 后任务状态机不再 tick(由 fsm.state()==MISSION 门控),
+        // 任务状态机只在 fsm 处于 MISSION 时 tick,进入 LAND 后自然停止。
         RCLCPP_INFO(get_logger(), "   [MISSION] %s", fo.mission_log);
     }
     if (fo.shutdown)
@@ -567,7 +575,8 @@ void MiniCircleNode::tick()
             break;
     }
 
-    publish_setpoint();
+    if (fo.publish_setpoint)
+        publish_setpoint();
 }
 
 px4_try::Pose2D MiniCircleNode::pose2d() const                 //四元数换算成偏航角
