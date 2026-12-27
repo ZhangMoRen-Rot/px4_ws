@@ -812,4 +812,154 @@ TEST(MissionController, IntermittentFramesDoNotExtendReacquireTotalTimeout)
     ASSERT_TRUE(landed);
 }
 
+TEST(MissionController, IntermittentConfirmFramesNeverTriggerReentry)
+{
+    auto cfg = test_config();
+    cfg.marker_stale_timeout = 0.5;
+    cfg.lost_hold_time = 0.2;
+    cfg.lost_retry_timeout = 10.0;   // 保持 HOLD_WAIT，不触发爬升
+    cfg.reacquire_total_timeout = 1.2;
+    cfg.reacquire_confirm_frames = 3;
+    MissionController c(cfg);
+    ControllerInput in = base_input();
+    drive_to_track(c, in);
+
+    // 等标记过期并进入 HOLD_WAIT 恢复。
+    for (int i = 0; i < 10 && c.recovery() == Recovery::INACTIVE; ++i)
+    {
+        in.now_sec += 0.1;
+        push_no_sample(in);
+        c.tick(in);
+    }
+    ASSERT_EQ(c.state(), State::TRACK);
+    ASSERT_NE(c.recovery(), Recovery::INACTIVE);
+
+    // 每 0.4s 才来 1 帧：仍小于 marker_stale_timeout=0.5，但相邻确认帧间隔 >0.2s，
+    // 必须重置连续确认，不能靠 0.4s 间隔凑满 3 帧。
+    bool reentered = false;
+    bool landed = false;
+    for (int i = 0; i < 12 && !landed; ++i)
+    {
+        in.now_sec += 0.4;
+        push_sample(in);
+        const auto out = c.tick(in);
+        if (out.filter_reset) reentered = true;
+        if (c.state() == State::LAND)
+        {
+            landed = true;
+            ASSERT_TRUE(out.log_error);
+            ASSERT_NE(out.log_text.find("重捕总超时"), std::string::npos);
+        }
+    }
+    ASSERT_FALSE(reentered);
+    ASSERT_TRUE(landed);
+}
+
+TEST(MissionController, OdomPauseInterruptsContinuousAlignment)
+{
+    auto cfg = test_config();
+    cfg.align_hold_time = 0.5;
+    cfg.marker_stale_timeout = 5.0;   // 只考察断流暂停，不让视觉丢失介入
+    cfg.lost_hold_time = 5.0;
+    MissionController c(cfg);
+    ControllerInput in = base_input();
+    drive_to_track(c, in);
+
+    // 已连续稳定 0.4s（未满 0.5s）。
+    for (int i = 0; i < 4; ++i)
+    {
+        in.now_sec += 0.1;
+        push_sample(in);
+        c.tick(in);
+    }
+    ASSERT_EQ(c.state(), State::TRACK);
+
+    // 断流 0.9s 后恢复；暂停期间视觉冻结，不能把暂停时间算进连续稳定。
+    in.now_sec += 0.1;
+    in.odom_stale_sec = 0.4;
+    push_no_sample(in);
+    auto out = c.tick(in);
+    ASSERT_EQ(out.event, Event::WARN_ODOM_PAUSE);
+
+    in.now_sec += 0.9;
+    in.odom_stale_sec = 0.0;
+    push_sample(in);
+    out = c.tick(in);
+    ASSERT_EQ(out.event, Event::RECOVER_ODOM_PAUSE);
+    ASSERT_EQ(c.state(), State::TRACK);   // 修复前这里会立刻进入 DESCEND
+
+    for (int i = 0; i < 4; ++i)
+    {
+        in.now_sec += 0.1;
+        push_sample(in);
+        c.tick(in);
+        ASSERT_EQ(c.state(), State::TRACK);
+    }
+    for (int i = 0; i < 2 && c.state() == State::TRACK; ++i)
+    {
+        in.now_sec += 0.1;
+        push_sample(in);
+        c.tick(in);
+    }
+    ASSERT_EQ(c.state(), State::DESCEND);
+}
+
+TEST(MissionController, LandVisualFallbackRequiresLowAltitude)
+{
+    MissionController c(test_config());
+    ControllerInput in = base_input();
+    drive_to_land(c, in, true);   // 接近板面时记录了 land_close_sec_
+
+    // 即使 3.5s/2s 条件都满足，高度仍高时不能盲上锁。
+    for (int i = 0; i < 45; ++i)
+    {
+        in.now_sec += 0.1;
+        in.landed = false;
+        in.armed = true;
+        in.alt = 1.0;
+        push_no_sample(in);
+        const auto out = c.tick(in);
+        ASSERT_FALSE(out.request_disarm);
+    }
+
+    // 降到接近地面后才允许近距视觉兜底上锁。
+    in.alt = 0.15;
+    in.now_sec += 0.1;
+    push_no_sample(in);
+    const auto out = c.tick(in);
+    ASSERT_TRUE(out.request_disarm);
+    ASSERT_TRUE(out.disarm_visual_fallback);
+}
+
+TEST(MissionController, ClockJumpBackwardResetsTimeBase)
+{
+    auto cfg = test_config();
+    cfg.align_timeout = 1.0;
+    cfg.marker_stale_timeout = 5.0;
+    cfg.lost_hold_time = 5.0;
+    MissionController c(cfg);
+    ControllerInput in = base_input();
+    drive_to_track(c, in);
+
+    in.now_sec = 2.7;
+    push_sample(in, 3.0, 0.3, 0.0);
+    c.tick(in);
+    ASSERT_EQ(c.state(), State::TRACK);
+
+    // 时间从 2.7 回跳到 1.0：必须重置时间基准，不能留下负的超时差值。
+    in.now_sec = 1.0;
+    push_sample(in, 3.0, 0.3, 0.0);
+    auto out = c.tick(in);
+    ASSERT_EQ(out.event, Event::WARN_CLOCK_JUMP);
+    ASSERT_EQ(c.state(), State::TRACK);
+
+    // 从回跳后的 1.0 再走 1.1s，原 1.0s 对准超时必须仍然生效。
+    in.now_sec = 2.1;
+    push_sample(in, 3.0, 0.3, 0.0);
+    out = c.tick(in);
+    ASSERT_EQ(c.state(), State::LAND);
+    ASSERT_TRUE(out.log_error);
+    ASSERT_NE(out.log_text.find("对准超时"), std::string::npos);
+}
+
 }  // namespace

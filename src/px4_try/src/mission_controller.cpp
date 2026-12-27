@@ -59,6 +59,8 @@ void MissionController::reset_vision_stream()
     has_board_yaw_prev_ = false;
     board_yaw_rate_ = 0.0;
     last_board_yaw_time_ = -1.0;
+    recovery_confirm_ = 0;
+    recovery_last_confirm_stamp_ = -1.0;
 }
 
 void MissionController::transition_to(State s, double now, ControllerOutput& out)
@@ -166,6 +168,7 @@ void MissionController::start_recovery(Recovery r, double now, bool climbed)
     recovery_climbed_ = climbed;
     recovery_reached_safe_ = false;
     recovery_confirm_ = 0;
+    recovery_last_confirm_stamp_ = -1.0;
 }
 
 void MissionController::finish_recovery(const ControllerInput& in, ControllerOutput& out)
@@ -180,6 +183,7 @@ void MissionController::finish_recovery(const ControllerInput& in, ControllerOut
 
     transition_to(State::TRACK, in.now_sec, out);  // 内部已清 recovery_/aligning_/中值窗口
     recovery_confirm_ = 0;
+    recovery_last_confirm_stamp_ = -1.0;
     recovery_reached_safe_ = false;
     recovery_climbed_ = false;
 
@@ -204,7 +208,29 @@ ControllerOutput MissionController::tick(const ControllerInput& in)
     out.target_altitude = target_altitude_;
 
     const double now = in.now_sec;
-    double dt = (last_tick_sec_ < 0.0) ? 0.0 : std::min(std::max(now - last_tick_sec_, 0.0), 0.5);
+    const bool clock_jump_back = last_tick_sec_ > 0.0 && now < last_tick_sec_ - 0.5;
+    if(clock_jump_back)
+    {
+        // 时钟/仿真时间大幅回跳：把当前状态的计时基准统一切到现在，
+        // 避免旧时间基下 now - enter_time 变成负数导致超时保护失效。
+        state_enter_sec_ = now;
+        align_start_sec_ = now;
+        if(align_budget_start_sec_ > 0.0) align_budget_start_sec_ = now;
+        last_detected_sec_ = now;
+        recovery_start_sec_ = now;
+        recovery_phase_enter_sec_ = now;
+        if(land_close_sec_ > 0.0) land_close_sec_ = now;
+        servo_started_ = false;  // 视觉/KF 已重置，回跳后首次重接重新走 1s smoothstep
+        if(was_paused_) pause_start_sec_ = now;
+        aligning_ = false;
+        recovery_confirm_ = 0;
+        recovery_last_confirm_stamp_ = -1.0;
+        reset_vision_stream();
+        out.event = Event::WARN_CLOCK_JUMP;
+        out.log_text = "检测到时间回跳,重置时间基准";
+    }
+    double dt = (last_tick_sec_ < 0.0 || clock_jump_back) ? 0.0
+              : std::min(std::max(now - last_tick_sec_, 0.0), 0.5);
     last_tick_sec_ = now;
 
     if(!position_initialized_)
@@ -228,8 +254,13 @@ ControllerOutput MissionController::tick(const ControllerInput& in)
         if(land_close_sec_ > 0.0) land_close_sec_ += dt_pause;
         if(servo_started_) servo_start_sec_ += dt_pause;
         if(last_board_yaw_time_ > 0.0) last_board_yaw_time_ += dt_pause;
+        // 断流期间视觉冻结，连续对准/连续确认必须重新累计，不能把暂停时间算进去。
+        aligning_ = false;
+        recovery_confirm_ = 0;
+        recovery_last_confirm_stamp_ = -1.0;
         was_paused_ = false;
-        out.event = Event::RECOVER_ODOM_PAUSE;
+        if(out.event != Event::WARN_CLOCK_JUMP)
+            out.event = Event::RECOVER_ODOM_PAUSE;
         out.log_text = "里程计恢复,任务继续;断流时长不计入各状态超时";
     }
     if(paused && !was_paused_)
@@ -267,6 +298,8 @@ ControllerOutput MissionController::tick(const ControllerInput& in)
         if(std::isfinite(obs.stamp_sec) && obs.stamp_sec > last_obs_stamp_ + 1e-9)
             new_obs.push_back(obs);
     }
+    std::sort(new_obs.begin(), new_obs.end(),
+              [](const VisualSample& a, const VisualSample& b) { return a.stamp_sec < b.stamp_sec; });
     const double newest_stamp = new_obs.empty() ? last_obs_stamp_ : new_obs.back().stamp_sec;
     marker_detected_ = (has_processed_pose_ || !new_obs.empty()) &&
                        (now - newest_stamp <= cfg_.marker_stale_timeout);
@@ -286,14 +319,25 @@ ControllerOutput MissionController::tick(const ControllerInput& in)
         }
         else
         {
-            // 连续确认：只对 marker 仍新鲜的新观测计数；新鲜度断掉就把连续计数清零。
+            // 连续确认：只对 marker 仍新鲜的新观测计数；新鲜度断掉或相邻确认帧
+            // 间隔过大（>0.2s，约 3 倍正常帧间隔）都视为不连续，重新从当前帧计数。
+            constexpr double kConfirmMaxGapSec = 0.2;
             if(!marker_detected_)
             {
                 recovery_confirm_ = 0;
+                recovery_last_confirm_stamp_ = -1.0;
             }
             else if(!new_obs.empty())
             {
-                recovery_confirm_ += static_cast<int>(new_obs.size());
+                for(const auto & obs : new_obs)
+                {
+                    if(recovery_last_confirm_stamp_ >= 0.0 &&
+                       obs.stamp_sec - recovery_last_confirm_stamp_ > kConfirmMaxGapSec)
+                        recovery_confirm_ = 1;
+                    else
+                        ++recovery_confirm_;
+                    recovery_last_confirm_stamp_ = obs.stamp_sec;
+                }
             }
 
             if(recovery_confirm_ >= cfg_.reacquire_confirm_frames)
@@ -799,7 +843,8 @@ ControllerOutput MissionController::tick(const ControllerInput& in)
     if(state_ == State::LAND && in.armed)
     {
         const bool close_fallback = land_close_sec_ > 0.0 &&
-            (now - state_enter_sec_ > 3.5) && (now - land_close_sec_ > 2.0);
+            (now - state_enter_sec_ > 3.5) && (now - land_close_sec_ > 2.0) &&
+            (in.alt <= cfg_.touchdown_alt + 0.25);
         if(in.landed)
         {
             out.request_disarm = true;

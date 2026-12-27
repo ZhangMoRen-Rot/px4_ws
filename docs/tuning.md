@@ -10,13 +10,8 @@
 
 | ROS 参数 | 当前值 | 作用 |
 |---|---:|---|
-| `vision.use_kalman` | `true` | 使用 6 状态 CA-KF；`false` 时回退 α-β-γ / 一阶低通 |
+| `vision.use_kalman` | `true` | 使用 6 状态 CA-KF；`false` 时回退原始视觉位置（无速度/加速度前馈） |
 | `vision.use_kf_position` | `true` | 位置目标使用 KF 滤波位置；`false` 回退原始视觉位置做 A/B |
-| `vision.use_alpha_beta` | `true` | 回退路径开关（仅 `vision.use_kalman=false` 生效） |
-| `vision.alpha` | `0.25` | 一阶低通系数（仅 `use_alpha_beta=false` 时用） |
-| `vision.ab_alpha` | `0.5` | α-β-γ 位置增益 |
-| `vision.ab_beta` | `0.12` | α-β-γ 速度增益 |
-| `vision.ab_gamma` | `0.008` | α-β-γ 加速度增益 |
 | `vision.kf_q_jerk` | `0.01` | 连续白 jerk 过程噪声；越大越跟得快但噪声/抖动越大 |
 | `vision.kf_r_std` | `0.02` | 位置测量噪声标准差（m），R = 0.02² |
 | `vision.kf_gate` | `9.21` | 2 自由度卡方 99% 新息门限；越小越容易拒绝野值 |
@@ -35,7 +30,6 @@
 - F 为匀加速模型；Q 为连续白 jerk 离散化。
 - 视觉回调只把 `/aruco/pose` 入队（过滤非有限/重复时间戳，队列上限 15），不查 TF、不更新 KF，避免阻塞单线程 executor。10Hz tick 内 `drain_pose_queue()` 非阻塞消费：`canTransform(..., 0)` 未就绪则留到下一拍，就绪后零超时 TF 转换，逐帧用图像时间戳更新 KF。
 - KF 更新规则：`0.02 < dt < 0.5` 正常更新；`dt >= 0.5` 直接用当前测量重初始化，避免旧状态被连续 NIS 拒绝；`dt <= 0.02` 重复/异常时间戳跳过。tick 用最近一帧状态按 `age = now_sec - marker_stamp`（最近成功处理帧的图像时间戳）做匀加速外推，最多外推到 0.45s（小于 marker stale 0.5s）。
-- 跳变门限用于拒绝异常测量（旧 α-β-γ 路径使用 `0.45*dt+0.03`，超限重置位置/加速度但不重置速度）。
 - 相位超前：`omega = min(acc/speed, 2.0)`，旋转角 `phi = copysign(omega*acc_phase_lead, cross)`，限幅 ±0.7 rad；条件 `speed>0.03 && acc>0.005 && |cross|>0.3*speed*acc`。
 - 位置输出默认使用 KF 滤波位置 `fx_/fy_` + 速度外推 + `predict_time`；`vision.use_kf_position=false` 时回退原始 `wx_/wy_` 做 A/B。
 
@@ -79,7 +73,7 @@ launch 参数透传见 `src/px4_try/launch/mini_circle.launch.py`；`search_time
 | 板姿态可信门限 | normal z > 0.85 | 平面姿态歧义保护 |
 | 启动/重捕平滑 | 1.0 s smoothstep | 位置/前馈/偏航门控 |
 | 偏航/前馈启用延迟 | `el > 1.0 s` | 等 KF 速度稳定 |
-| LAND 主动上锁 | 3.5 s + 近距视觉记录 | 见 architecture.md 第 10 节 |
+| LAND 主动上锁 | 3.5 s + 近距视觉记录 + 高度门控（`alt <= touchdown_alt + 0.25`） | 见 architecture.md 第 10 节 |
 | `move_pad.py` | `speed=0.15, radius=0.50, omega=0.30` | 小车圆周运动 |
 
 ### 1.4 小车运动参数（`tools/move_pad.py`）

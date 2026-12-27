@@ -1,10 +1,10 @@
 #include "px4_try/mini_circle_node.hpp"
 
-#include <algorithm>
-#include <chrono>
-#include <cmath>
-#include <sstream>
-#include <stdexcept>
+#include <algorithm>   //算法操作
+#include <chrono>   
+#include <cmath>    
+#include <sstream>     //字符串流
+#include <stdexcept>   //异常处理
 
 #include <tf2_geometry_msgs/tf2_geometry_msgs.h>
 #include <rcl_interfaces/msg/parameter_descriptor.hpp>
@@ -20,14 +20,14 @@ using geometry_msgs::msg::PoseStamped;
 
 namespace
 {
-double wrapPi(double a)
+double wrapPi(double a)                             //把角度限制在[-pi, pi]范围内
 {
     while (a > M_PI)  a -= 2.0 * M_PI;
     while (a < -M_PI) a += 2.0 * M_PI;
     return a;
 }
 
-bool is_mission_state(px4_try::State s)
+bool is_mission_state(px4_try::State s)             //判断飞行状态
 {
     return s == px4_try::State::SEARCH || s == px4_try::State::SEARCH_CLIMB ||
            s == px4_try::State::TRACK || s == px4_try::State::DESCEND ||
@@ -180,11 +180,6 @@ MiniCircleNode::MiniCircleNode() : Node("mini_circle")
         vp.predict_time = get_double("vision.predict_time", defaults.predict_time, 0.0, no_upper);
         vp.use_kalman = get_bool("vision.use_kalman", defaults.use_kalman);
         vp.use_kf_position = get_bool("vision.use_kf_position", defaults.use_kf_position);
-        vp.use_alpha_beta = get_bool("vision.use_alpha_beta", defaults.use_alpha_beta);
-        vp.alpha = get_double("vision.alpha", defaults.alpha, 0.0, 1.0);
-        vp.ab_alpha = get_double("vision.ab_alpha", defaults.ab_alpha, 0.0, 1.0);
-        vp.ab_beta = get_double("vision.ab_beta", defaults.ab_beta, 0.0, 1.0);
-        vp.ab_gamma = get_double("vision.ab_gamma", defaults.ab_gamma, 0.0, no_upper);
         vp.kf_q_jerk = get_double("vision.kf_q_jerk", defaults.kf_q_jerk, 0.0, no_upper);
         vp.kf_r_std = get_double("vision.kf_r_std", defaults.kf_r_std, 1e-6, no_upper);
         vp.kf_gate = get_double("vision.kf_gate", defaults.kf_gate, 1e-6, no_upper);
@@ -196,13 +191,13 @@ MiniCircleNode::MiniCircleNode() : Node("mini_circle")
         vp.max_acc = get_double("vision.max_acc", defaults.max_acc, 0.0, no_upper);
 
         RCLCPP_INFO(get_logger(),
-            "VisionServo参数: predict_time=%.3f use_kalman=%s use_kf_position=%s use_alpha_beta=%s "
-            "alpha=%.3f ab_alpha=%.3f ab_beta=%.3f ab_gamma=%.4f kf_q_jerk=%.4g kf_r_std=%.4g "
+            "VisionServo参数: predict_time=%.3f use_kalman=%s use_kf_position=%s "
+            "kf_q_jerk=%.4g kf_r_std=%.4g "
             "kf_gate=%.4g kf_recover=%d kf_init_vel_p=%.4g kf_init_acc_p=%.4g "
             "acc_phase_lead=%.3f max_vel=%.3f max_acc=%.3f",
             vp.predict_time, vp.use_kalman ? "true" : "false",
-            vp.use_kf_position ? "true" : "false", vp.use_alpha_beta ? "true" : "false",
-            vp.alpha, vp.ab_alpha, vp.ab_beta, vp.ab_gamma, vp.kf_q_jerk, vp.kf_r_std,
+            vp.use_kf_position ? "true" : "false",
+            vp.kf_q_jerk, vp.kf_r_std,
             vp.kf_gate, vp.kf_recover, vp.kf_init_vel_p, vp.kf_init_acc_p,
             vp.acc_phase_lead, vp.max_vel, vp.max_acc);
     }
@@ -266,6 +261,8 @@ void MiniCircleNode::tick()
         else if(out.event == px4_try::Event::RECOVER_ODOM_PAUSE)
             RCLCPP_WARN(get_logger(), "%s", out.log_text.c_str());
         else if(out.event == px4_try::Event::WARN_LAND_TIMEOUT)
+            RCLCPP_WARN(get_logger(), "%s", out.log_text.c_str());
+        else if(out.event == px4_try::Event::WARN_CLOCK_JUMP)
             RCLCPP_WARN(get_logger(), "%s", out.log_text.c_str());
         else if(out.event == px4_try::Event::LANDED_AND_DISARMED)
             RCLCPP_INFO(get_logger(), "==>%s", out.log_text.c_str());

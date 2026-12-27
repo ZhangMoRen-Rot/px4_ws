@@ -165,102 +165,57 @@ void VisionServo::update_measurement(const Offset2D& marker_world, double marker
     wx_ = marker_world.wx;
     wy_ = marker_world.wy;
 
-    if(has_prev_)
+    if(p_.use_kalman)
     {
-        const double dt = marker_stamp - last_stamp_;
-        if(dt >= 0.5)
+        if(!has_prev_)
         {
-            // 长间隔后旧状态已经不可信：直接用当前测量重新初始化，
-            // 避免旧 KF 状态在后续多帧里被 NIS 连续拒绝后才慢慢恢复。
+            // 第一帧：位置初始化，速度/加速度置 0，协方差用初始不确定度
             fx_ = wx_;
             fy_ = wy_;
             vx_f_ = vy_f_ = ax_f_ = ay_f_ = 0.0;
-            if(p_.use_kalman) kf_init(wx_, wy_);
+            kf_init(wx_, wy_);
         }
-        else if(dt > 0.02)
+        else
         {
-            if(p_.use_kalman)
+            const double dt = marker_stamp - last_stamp_;
+            if(dt >= 0.5)
+            {
+                // 长间隔后旧状态已经不可信：直接用当前测量重新初始化，
+                // 避免旧 KF 状态在后续多帧里被 NIS 连续拒绝后才慢慢恢复。
+                fx_ = wx_;
+                fy_ = wy_;
+                vx_f_ = vy_f_ = ax_f_ = ay_f_ = 0.0;
+                kf_init(wx_, wy_);
+            }
+            else if(dt > 0.02)
             {
                 kf_update(wx_, wy_, dt);
             }
-            else if(p_.use_alpha_beta)
-            {
-                // ---- α-β-γ 滤波(旧实现，保留作回退对照) ----
-                const double jump = std::hypot(wx_ - pret_mw_x_, wy_ - pret_mw_y_);
-                const double jump_limit = 0.45 * dt + 0.03;
-                const double ppx = fx_ + vx_f_ * dt + 0.5 * ax_f_ * dt * dt;   // predict
-                const double ppy = fy_ + vy_f_ * dt + 0.5 * ay_f_ * dt * dt;
-                const double vpx = vx_f_ + ax_f_ * dt;
-                const double vpy = vy_f_ + ay_f_ * dt;
+        }
 
-                if(jump < jump_limit)
-                {
-                    const double rx = wx_ - ppx;        // 残差
-                    const double ry = wy_ - ppy;
-                    fx_ = ppx + p_.ab_alpha * rx;          // update
-                    fy_ = ppy + p_.ab_alpha * ry;
-                    vx_f_ = vpx + p_.ab_beta * rx / dt;
-                    vy_f_ = vpy + p_.ab_beta * ry / dt;
-                    ax_f_ += p_.ab_gamma * rx / (dt * dt);
-                    ay_f_ += p_.ab_gamma * ry / (dt * dt);
-                }
-                else
-                {
-                    fx_ = wx_;
-                    fy_ = wy_;
-                    ax_f_ = 0.0;
-                    ay_f_ = 0.0;
-                }
-            }
-            else
-            {
-                // ---- 一阶低通(旧实现) ----
-                const double jump = std::hypot(wx_ - pret_mw_x_, wy_ - pret_mw_y_);
-                const double jump_limit = 0.45 * dt + 0.03;
-                if(jump < jump_limit)
-                {
-                    const double raw_vx = (wx_ - pret_mw_x_) / dt;
-                    const double raw_vy = (wy_ - pret_mw_y_) / dt;
-                    vx_f_ = p_.alpha * raw_vx + (1.0 - p_.alpha) * vx_f_;
-                    vy_f_ = p_.alpha * raw_vy + (1.0 - p_.alpha) * vy_f_;
-                    // 一阶低通只平滑速度,位置直接用当前测量;否则默认 use_kf_position=true 会把位置锁死在首帧
-                    fx_ = wx_;
-                    fy_ = wy_;
-                }
-                else
-                {
-                    fx_ = wx_;
-                    fy_ = wy_;
-                }
-            }
+        // 把最新 KF 状态取出来，供之后的 tick 外推使用。
+        // 注意：这里只保存“滤波状态”，相位超前、硬限幅和领跑限制都在 predict() 里做，
+        // 因此它们不会写回 KF 内部状态。
+        if(kf_initialized_)
+        {
+            fx_ = kf_x_[0];
+            fy_ = kf_x_[1];
+            vx_f_ = kf_x_[2];
+            vy_f_ = kf_x_[3];
+            ax_f_ = kf_x_[4];
+            ay_f_ = kf_x_[5];
         }
     }
     else
     {
-        // 第一帧：位置初始化，速度/加速度置 0，协方差用初始不确定度
+        // 无滤波回退：只使用原始视觉位置，速度/加速度前馈清零。
         fx_ = wx_;
         fy_ = wy_;
         vx_f_ = vy_f_ = ax_f_ = ay_f_ = 0.0;
-        if(p_.use_kalman) kf_init(wx_, wy_);
     }
 
-    pret_mw_x_ = wx_;
-    pret_mw_y_ = wy_;
     has_prev_ = true;
     last_stamp_ = marker_stamp;
-
-    // 把最新滤波状态取出来，供之前的 tick 外推使用。
-    // 注意：这里只保存“滤波状态”，相位超前、硬限幅和领跑限制都在 predict() 里做，
-    // 因此它们不会写回 KF 内部状态。
-    if(p_.use_kalman && kf_initialized_)
-    {
-        fx_ = kf_x_[0];
-        fy_ = kf_x_[1];
-        vx_f_ = kf_x_[2];
-        vy_f_ = kf_x_[3];
-        ax_f_ = kf_x_[4];
-        ay_f_ = kf_x_[5];
-    }
 }
 
 Target VisionServo::predict(const Pose2D& odom, double age, double ground_z, double alt)

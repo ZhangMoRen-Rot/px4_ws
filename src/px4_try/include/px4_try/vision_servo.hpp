@@ -34,18 +34,11 @@ struct VisionServoParams {
 
     // ---- 滤波器选择 ----
     // true: 6 状态匀加速卡尔曼(KF)，状态 [px,py,vx,vy,ax,ay]。
+    // false: 原始视觉位置回退（不做滤波，速度/加速度前馈置 0）。
     bool use_kalman = true;
     // 位置目标是否使用 KF 滤波后的位置 fx_/fy_。
     // false: 回退到原始视觉位置 wx_/wy_（仅作 A/B 对照/回退用）。
     bool use_kf_position = true;
-    // KF 关闭时的回退：true=α-β-γ，false=一阶低通。
-    bool use_alpha_beta = true;
-    double alpha = 0.25;       // 一阶低通系数(仅 use_alpha_beta=false 时用)
-    double ab_alpha = 0.5;     // α-β 的位置修正增益
-    double ab_beta = 0.12;     // α-β 的速度修正增益
-    // α-β-γ 加速度修正增益。约定 acc += ab_gamma * r / (dt*dt)（不是 2γ/dt²）。
-    // 离线回放(1212_1156, dt≈67.6ms): γ=0 相位滞后 9.76°；γ=0.008 滞后 1.79°。
-    double ab_gamma = 0.008;
 
     // ---- 6 状态 CA-KF 参数（离线数学/数据扫描结果）----
     // 模型：匀加速 F；Q 为连续白 jerk 离散化；位置测量 R=σ²I。
@@ -100,9 +93,8 @@ private:
     bool has_prev_ = false;
     double wx_ = 0.0, wy_ = 0.0;            // 最新一次有效的标记世界位置(NED)
     double vx_f_ = 0.0, vy_f_ = 0.0;        // 滤波后的速度
-    double fx_ = 0.0, fy_ = 0.0;            // 滤波后的位置(ABG 或 KF)
-    double ax_f_ = 0.0, ay_f_ = 0.0;        // 滤波后的加速度(ABG 或 KF)
-    double pret_mw_x_ = 0.0, pret_mw_y_ = 0.0;// 上一次差分用的世界位置
+    double fx_ = 0.0, fy_ = 0.0;            // 滤波后的位置(KF 或原始测量)
+    double ax_f_ = 0.0, ay_f_ = 0.0;        // 滤波后的加速度(KF)
     double last_stamp_ = 0.0;               // 上一次标记时间戳
 
     // 6 状态 CA-KF: [px, py, vx, vy, ax, ay] (NED)

@@ -66,6 +66,7 @@ enum class Event {
     WARN_ODOM_PAUSE,
     RECOVER_ODOM_PAUSE,
     WARN_LAND_TIMEOUT,
+    WARN_CLOCK_JUMP,
     LANDED_AND_DISARMED,
     TASK_SHUTDOWN,
     REPORT_HANDOFF
@@ -185,6 +186,7 @@ private:
     bool recovery_climbed_ = false;
     bool recovery_reached_safe_ = false;
     int recovery_confirm_ = 0;
+    double recovery_last_confirm_stamp_ = -1.0;  // 上一确认帧时间戳，用于判断“连续帧”
     double last_detected_sec_ = 0.0;
 
     // 视觉/滤波状态

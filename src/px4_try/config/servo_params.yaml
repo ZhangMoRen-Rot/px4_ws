@@ -3,11 +3,6 @@ mini_circle:
     "vision.predict_time": 0.0
     "vision.use_kalman": true
     "vision.use_kf_position": true
-    "vision.use_alpha_beta": true
-    "vision.alpha": 0.25
-    "vision.ab_alpha": 0.5
-    "vision.ab_beta": 0.12
-    "vision.ab_gamma": 0.008
     "vision.kf_q_jerk": 0.01
     "vision.kf_r_std": 0.02
     "vision.kf_gate": 9.21

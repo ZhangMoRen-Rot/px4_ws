@@ -1,9 +1,9 @@
 #pragma once
 
-#include <chrono>
-#include <deque>
-#include <memory>
-#include <vector>
+#include <chrono>      //管理时间
+#include <deque>       //双端队列 
+#include <memory>      //智能指针
+#include <vector>      //动态数组 
 
 #include "rclcpp/rclcpp.hpp"
 #include "geometry_msgs/msg/pose_stamped.hpp"
@@ -33,12 +33,12 @@ private:
     // 10Hz 主循环：采集事实 -> ctrl_.tick(in) -> 执行输出
     void tick();
 
-    void handle_marker_pose(const geometry_msgs::msg::PoseStamped & msg);  // 图像回调: 只入队,不阻塞
-    void drain_pose_queue(double now_sec, std::vector<px4_try::VisualSample> & samples);
-    bool odom_fresh() const;
-    double yaw_from_odom() const;
-    void report_landing_error(const px4_try::ControllerOutput & out);
-
+    void handle_marker_pose(const geometry_msgs::msg::PoseStamped & msg);               // 图像回调: 只入队,不阻塞
+    void drain_pose_queue(double now_sec, std::vector<px4_try::VisualSample> & samples);// 从队列中取出最新的图像帧,并打包成 VisualSample
+    bool odom_fresh() const;                                                            // 里程计是否断流
+    double yaw_from_odom() const;                                                       // 里程计偏航角(ENU->NED)
+    void report_landing_error(const px4_try::ControllerOutput & out);                   // 进入 DONE 时报告转 LAND 那一刻误差
+    //常规操作
     void publish_setpoint(const px4_try::SetpointCmd & cmd);
     void publish_offboard_mode();
     void publish_command(px4_msgs::msg::VehicleCommand& cmd);
