@@ -279,6 +279,7 @@ def generate_launch_description():
             name="rviz2",
             arguments=["-d", rviz_config],
             parameters=[{"use_sim_time": ParameterValue(use_sim_time, value_type=bool)}],
+            condition=IfCondition(use_rviz),
             output="log",
         ),
         Node(

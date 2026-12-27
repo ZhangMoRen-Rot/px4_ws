@@ -30,8 +30,7 @@ add_executable(mini_circle
   src/mini_circle.cpp
   src/mini_circle_node.cpp
   src/vision_servo.cpp
-  src/mission_state_machine.cpp
-  src/flight_state_machine.cpp
+  src/mission_controller.cpp
 )
 target_include_directories(mini_circle PRIVATE include)
 ament_target_dependencies(mini_circle rclcpp rcl_interfaces sensor_msgs geometry_msgs tf2_ros tf2_geometry_msgs px4_msgs)
@@ -70,6 +69,13 @@ if(BUILD_TESTING)
     src/mission_state_machine.cpp
   )
   target_include_directories(test_state_machines PRIVATE include)
+
+  ament_add_gtest(test_mission_controller
+    test/test_mission_controller.cpp
+    src/mission_controller.cpp
+    src/vision_servo.cpp
+  )
+  target_include_directories(test_mission_controller PRIVATE include)
 endif()
 
 ament_package()
