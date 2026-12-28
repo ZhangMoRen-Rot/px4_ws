@@ -12,7 +12,6 @@
 using namespace std::chrono_literals;
 using px4_msgs::msg::VehicleCommand;
 using px4_msgs::msg::VehicleStatus;
-using px4_msgs::msg::VehicleLandDetected;
 using px4_msgs::msg::VehicleOdometry;
 using px4_msgs::msg::TrajectorySetpoint;
 using px4_msgs::msg::OffboardControlMode;
@@ -61,11 +60,6 @@ MiniCircleNode::MiniCircleNode() : Node("mini_circle")
         "/fmu/out/vehicle_status", qos, [this](const VehicleStatus::SharedPtr msg) {
             status_ = *msg;
             has_status_ = true;
-        });
-    land_detected_sub_ = create_subscription<VehicleLandDetected>(
-        "/fmu/out/vehicle_land_detected", qos, [this](const VehicleLandDetected::SharedPtr msg) {
-            land_detected_ = *msg;
-            has_land_detected_ = true;
         });
     aruco_sub_ = create_subscription<PoseStamped>(
         "/aruco/pose", qos, [this](const PoseStamped::SharedPtr msg) {
@@ -223,9 +217,9 @@ void MiniCircleNode::tick()
                                      : std::max(0.0, (now() - last_odom_time_).seconds());
     in.offboard = (status_.nav_state == VehicleStatus::NAVIGATION_STATE_OFFBOARD);
     in.armed = (status_.arming_state == VehicleStatus::ARMING_STATE_ARMED);
-    in.landed = has_land_detected_ && land_detected_.landed;
-    in.ground_contact = has_land_detected_ &&
-        (land_detected_.ground_contact || land_detected_.maybe_landed || land_detected_.landed);
+    // in.landed / in.ground_contact 有意不赋值（保持默认 false）：PX4 官方 DDS 默认不发布
+    // vehicle_land_detected。正常落地由 PX4 内部 land detector 在 COM_DISARM_LAND 后自动上锁，
+    // 本节点靠上方 in.armed 变为 false 感知已上锁并进入 DONE。
     in.auto_land_mode = (status_.nav_state == VehicleStatus::NAVIGATION_STATE_AUTO_LAND);
     in.odom_x = odom_.position[0];
     in.odom_y = odom_.position[1];

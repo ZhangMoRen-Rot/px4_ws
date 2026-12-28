@@ -766,6 +766,8 @@ ControllerOutput MissionController::tick(const ControllerInput& in)
                 if(marker_detected_)
                 {
                     servo_on = true;
+                    // 注意：in.ground_contact / in.landed 实跑恒 false（节点未填），此分支实际不会触发；
+                    // 实跑中本阶段真正生效的是下方高度判据（且被包在 marker_detected_ 内，见问题 1.1）。
                     if(in.ground_contact || in.landed)
                     {
                         go_land("末段检测到触地,转 PX4 LAND", false);
@@ -855,6 +857,8 @@ ControllerOutput MissionController::tick(const ControllerInput& in)
     {
         const bool close_fallback = SafetyPolicy::allow_land_close_fallback(
             now, state_enter_sec_, land_close_sec_, in.alt, cfg_);
+        // 注意：in.landed 实跑恒 false（节点未填），此分支仅在单元测试中触发；
+        // 实跑 LAND 收尾依靠 PX4 内部自动上锁使 in.armed 变 false 后转 DONE（或下方视觉兜底上锁）。
         if(in.landed)
         {
             out.request_disarm = true;

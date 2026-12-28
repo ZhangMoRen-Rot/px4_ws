@@ -12,7 +12,6 @@
 #include "px4_msgs/msg/vehicle_command.hpp"
 #include "px4_msgs/msg/offboard_control_mode.hpp"
 #include "px4_msgs/msg/vehicle_status.hpp"
-#include "px4_msgs/msg/vehicle_land_detected.hpp"
 #include "px4_msgs/msg/trajectory_setpoint.hpp"
 
 #include "tf2_ros/buffer.h"
@@ -52,7 +51,6 @@ private:
 
     rclcpp::Subscription<px4_msgs::msg::VehicleOdometry>::SharedPtr odom_sub_;
     rclcpp::Subscription<px4_msgs::msg::VehicleStatus>::SharedPtr status_sub_;
-    rclcpp::Subscription<px4_msgs::msg::VehicleLandDetected>::SharedPtr land_detected_sub_;
     rclcpp::Subscription<geometry_msgs::msg::PoseStamped>::SharedPtr aruco_sub_;
 
     std::shared_ptr<tf2_ros::Buffer> tf_buffer_;
@@ -60,7 +58,6 @@ private:
     rclcpp::TimerBase::SharedPtr timer_;
 
     px4_msgs::msg::VehicleStatus status_;
-    px4_msgs::msg::VehicleLandDetected land_detected_;
     px4_msgs::msg::VehicleOdometry odom_;
 
     // 唯一任务/控制所有权：节点只通过 tick() 驱动它。
@@ -69,7 +66,6 @@ private:
     // ROS 适配层仅保留收发所需的最小状态
     bool has_odom_ = false;
     bool has_status_ = false;
-    bool has_land_detected_ = false;
     double ground_z_ = 0.0;                    // 第一帧里程计的 z，作为高度零点
     double odom_stale_timeout_ = 0.5;          // 节点层看门狗阈值：超过则上报断流事实
     std::deque<geometry_msgs::msg::PoseStamped> pose_queue_;  // 回调只入队，tick 内非阻塞消费

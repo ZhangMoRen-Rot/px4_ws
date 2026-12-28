@@ -14,7 +14,8 @@
 set -u
 
 PX4_DIR="$HOME/PX4-Autopilot"
-WS="$HOME/px4_ws"
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+WS="$SCRIPT_DIR"
 BUILD="$PX4_DIR/build/px4_sitl_default"
 SESSION="sim"
 MODEL="iris_downcam"
