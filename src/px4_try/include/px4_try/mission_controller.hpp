@@ -113,6 +113,7 @@ struct ControllerConfig {
     double retry_height = 0.5;
     int max_retries = 3;
     double research_timeout = 1.0;
+    int capture_confirm_frames = 3;
     double search_climb_timeout = 5.0;
     double descend_rate = 0.3;
     double land_alt = 1.2;
@@ -167,6 +168,9 @@ private:
     bool recovery_allowed() const;
     double update_clock_and_pause_(const ControllerInput& in, ControllerOutput& out);
     void capture_handoff(const ControllerInput& in);
+    void update_confirm_frames_(int &count, double &last_stamp,
+                                const std::vector<VisualSample>& new_obs,
+                                bool marker_fresh) const;
     void start_recovery(Recovery r, double now, bool climbed);
     void finish_recovery(const ControllerInput& in, ControllerOutput& out);
 
@@ -189,6 +193,8 @@ private:
     bool recovery_reached_safe_ = false;
     int recovery_confirm_ = 0;
     double recovery_last_confirm_stamp_ = -1.0;  // 上一确认帧时间戳，用于判断“连续帧”
+    int capture_confirm_ = 0;                    // SEARCH/SEARCH_CLIMB 首次捕获连续确认计数
+    double capture_last_confirm_stamp_ = -1.0;
     double last_detected_sec_ = 0.0;
 
     // 视觉/滤波状态

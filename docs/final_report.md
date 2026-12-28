@@ -152,7 +152,7 @@ Gazebo / TurtleBot3：move_pad.py 发 /cmd_vel 让小车绕圈；板固定在车
 3. **低空保持**：HOLD 更新中值窗口，`hold_duration=2 s` 且误差稳定后进入 FINAL_DESCENT；`hold_timeout=20 s` 超时兜底（仅在 `final_descent && hold_duration>0` 时生效）。
 4. **末段**：FINAL_DESCENT 以 `final_descend_rate=0.2 m/s` 降到 `touchdown_alt=0.20 m` 交接 PX4 LAND；短时丢视觉容忍 `final_lost_timeout=0.5 s`，超时后若已贴近板面高度或最后 3D 距离 <`close_land_dist=0.4 m` 才允许转 LAND，否则进入 `Recovery::CLIMBING` 爬升重捕；`final_descent_timeout=15 s` 超时转 LAND。
 5. **丢失重捕**：TRACK/DESCEND/HOLD 丢失超过 `lost_hold_time=0.5 s` 进入 `Recovery::HOLD_WAIT`；超过 `lost_retry_timeout=3 s` 且高度不足则转 `CLIMBING` 爬到 `retry_alt=2.0 m` 后进入 `SAFE_SEARCH`；总超时 `reacquire_total_timeout=15 s`、爬升超时 `reacquire_climb_timeout=5 s`；重捕需连续 3 帧（相邻帧间隔 ≤0.2 s）确认，成功后重置 KF 并 1 s 平滑接入，且不重置对准总预算。
-6. **搜索重试**：SEARCH 超时 `search_timeout=5 s` 后升高 `retry_height=0.5 m` 进入 SEARCH_CLIMB，最多 `max_retries=3` 次；爬升等待超过 `search_climb_timeout=5 s` → 直接 LAND；到达重试高度后重新搜索 `research_timeout=1 s`，仍未捕获则继续升高重试，超过次数转 LAND。
+6. **搜索捕获与重试**：SEARCH/SEARCH_CLIMB 需连续 `capture_confirm_frames=3` 帧（相邻帧间隔 ≤0.2 s）确认目标才转 TRACK，未确认期间搜索超时照常生效；SEARCH 超时 `search_timeout=5 s` 后升高 `retry_height=0.5 m` 进入 SEARCH_CLIMB，最多 `max_retries=3` 次；爬升等待超过 `search_climb_timeout=5 s` → 直接 LAND；到达重试高度后重新搜索 `research_timeout=1 s`，仍未捕获则继续升高重试，超过次数转 LAND。
 7. **触地兜底**：正常落地靠 PX4 land detector + `COM_DISARM_LAND` 自动上锁；控制器的近距视觉兜底意图在 `land_close_sec_>0`、进入 LAND 超过 3.5 s、近距视觉超过 2 s、`alt <= touchdown_alt+0.25` 时请求 disarm，但当前 `send_arm(false)` 的 `param2=0`（非强制），PX4 仅在自身判定 landed/maybe_landed 时接受，故该兜底在 PX4 未判定落地时实际不生效。`tools/move_pad.py` 的 `stop_on_land` 默认关闭，需要时可显式开启。
 
 > 注意：主动 disarm 兜底是为移动板接触导致 PX4 EKF/land detector 速度发散而加的**仿真安全补丁**；真机不能直接照搬，真机需重新确认上锁判据与 failsafe。

@@ -43,6 +43,7 @@
 | `retry_height` | 0.5 | 每次搜索重试升高高度（m） |
 | `max_retries` | 3 | 搜索重试最大次数 |
 | `research_timeout` | 1.0 | 到达重试高度后重新搜索超时（s） |
+| `capture_confirm_frames` | 3 | 首次捕获需要连续确认的帧数（相邻帧间隔 ≤0.2 s，≤1 等价单帧即捕获） |
 | `arrive_dist` | 0.1 | 对准完成阈值（m） |
 | `align_hold_time` | 2.0 | 连续稳定对准多久后开始下降（s） |
 | `align_timeout` | 20.0 | 进入 TRACK 后的对准总预算（s），不因短暂达标或恢复重入重置；超时仍未稳定则转 LAND 报错；`<=0` 关闭 |

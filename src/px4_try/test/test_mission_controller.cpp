@@ -39,6 +39,8 @@ ControllerConfig test_config()
     cfg.retry_height = 0.5;
     cfg.max_retries = 2;
     cfg.reacquire_confirm_frames = 3;
+    // 旧用例默认按单帧即捕获跑；捕获连续确认由专门用例覆盖。
+    cfg.capture_confirm_frames = 1;
     return cfg;
 }
 
@@ -721,6 +723,206 @@ TEST(MissionController, SearchTimeoutRaisesAndRetriesThenLands)
     out = c.tick(in);
     ASSERT_EQ(c.state(), State::LAND);
     ASSERT_TRUE(out.log_error);
+}
+
+TEST(MissionController, SearchCaptureRequiresConsecutiveFrames)
+{
+    auto cfg = test_config();
+    cfg.capture_confirm_frames = 3;
+    cfg.search_timeout = 5.0;
+    cfg.marker_stale_timeout = 0.5;
+    MissionController c(cfg);
+    ControllerInput in = base_input();
+    drive_to_search(c, in);
+
+    in.now_sec += 0.1;
+    push_sample(in);
+    auto out = c.tick(in);  // 第 1 帧
+    ASSERT_EQ(c.state(), State::SEARCH);
+
+    in.now_sec += 0.1;
+    push_no_sample(in);
+    c.tick(in);  // 无新帧，计数不增加但仍保持候选
+    ASSERT_EQ(c.state(), State::SEARCH);
+
+    in.now_sec += 0.05;
+    push_sample(in);
+    c.tick(in);  // 第 2 帧（间隔 0.15s）
+    ASSERT_EQ(c.state(), State::SEARCH);
+
+    in.now_sec += 0.1;
+    push_sample(in);
+    out = c.tick(in);  // 第 3 帧
+    ASSERT_EQ(c.state(), State::TRACK);
+    ASSERT_EQ(out.to_state, State::TRACK);
+    ASSERT_NE(out.log_text.find("捕获标记"), std::string::npos);
+}
+
+TEST(MissionController, SearchCaptureConfirmResetsOnGapAndLoss)
+{
+    auto cfg = test_config();
+    cfg.capture_confirm_frames = 3;
+    cfg.search_timeout = 5.0;
+    cfg.marker_stale_timeout = 0.1;
+    MissionController c(cfg);
+    ControllerInput in = base_input();
+    drive_to_search(c, in);
+
+    // 2 帧后间隔 0.3s（>0.2s）来第 3 帧：从当前帧重新计 1，不捕获。
+    in.now_sec += 0.1;
+    push_sample(in);
+    c.tick(in);
+    in.now_sec += 0.1;
+    push_sample(in);
+    c.tick(in);
+    ASSERT_EQ(c.state(), State::SEARCH);
+    in.now_sec += 0.3;
+    push_sample(in);
+    c.tick(in);
+    ASSERT_EQ(c.state(), State::SEARCH);
+
+    // 紧接着 2 帧补齐到 3 帧才捕获。
+    in.now_sec += 0.1;
+    push_sample(in);
+    c.tick(in);
+    ASSERT_EQ(c.state(), State::SEARCH);
+    in.now_sec += 0.1;
+    push_sample(in);
+    c.tick(in);
+    ASSERT_EQ(c.state(), State::TRACK);
+
+    // 另一控制器：2 帧后目标不新鲜，计数必须清零重新开始。
+    // marker_stale_timeout=0.1：空拍 0.15s 就判不新鲜清零，而下一帧与上一帧
+    // 图像时间戳只差 0.2s（不大于确认间隔阈值），能单独抓住漏清 !marker_fresh 的回归。
+    MissionController c2(cfg);
+    ControllerInput in2 = base_input();
+    drive_to_search(c2, in2);
+    in2.now_sec += 0.1;
+    push_sample(in2);
+    c2.tick(in2);
+    in2.now_sec += 0.1;
+    push_sample(in2);
+    c2.tick(in2);
+    ASSERT_EQ(c2.state(), State::SEARCH);
+    in2.now_sec += 0.15;  // 2.85 > marker_stale_timeout
+    push_no_sample(in2);
+    c2.tick(in2);
+    ASSERT_EQ(c2.state(), State::SEARCH);
+    in2.now_sec += 0.05;  // 2.9，与最后一帧 2.7 间隔 0.2s（不大于阈值）
+    push_sample(in2);
+    c2.tick(in2);
+    ASSERT_EQ(c2.state(), State::SEARCH);
+    in2.now_sec += 0.1;
+    push_sample(in2);
+    c2.tick(in2);
+    ASSERT_EQ(c2.state(), State::SEARCH);
+    in2.now_sec += 0.1;
+    push_sample(in2);
+    c2.tick(in2);
+    ASSERT_EQ(c2.state(), State::TRACK);
+}
+
+TEST(MissionController, SearchTimeoutStillFiresDuringUnconfirmedCandidate)
+{
+    auto cfg = test_config();
+    cfg.capture_confirm_frames = 3;
+    cfg.search_timeout = 0.5;
+    cfg.marker_stale_timeout = 0.5;
+    cfg.max_retries = 2;
+    cfg.search_climb_timeout = 5.0;
+    MissionController c(cfg);
+    ControllerInput in = base_input();
+    drive_to_search(c, in);
+
+    // 帧间隔 0.3s（>0.2s 不连续，<0.5s 目标仍新鲜）：计数反复停在 1，
+    // 搜索超时必须照常触发，不能卡死在 SEARCH。
+    in.now_sec += 0.1;
+    push_sample(in);
+    c.tick(in);
+    in.now_sec += 0.3;
+    push_sample(in);
+    c.tick(in);
+    ASSERT_EQ(c.state(), State::SEARCH);
+    in.now_sec += 0.3;
+    push_sample(in);
+    auto out = c.tick(in);
+    ASSERT_EQ(c.state(), State::SEARCH_CLIMB);
+    ASSERT_NE(out.log_text.find("搜索超时"), std::string::npos);
+
+    // 进入 SEARCH_CLIMB 后计数已清零；连续 3 帧仍可正常捕获并转 TRACK。
+    for(int i = 0; i < 2; ++i)
+    {
+        in.now_sec += 0.1;
+        push_sample(in);
+        c.tick(in);
+        ASSERT_EQ(c.state(), State::SEARCH_CLIMB);
+    }
+    in.now_sec += 0.1;
+    push_sample(in);
+    out = c.tick(in);
+    ASSERT_EQ(c.state(), State::TRACK);
+    ASSERT_NE(out.log_text.find("捕获标记"), std::string::npos);
+}
+
+TEST(MissionController, SearchClimbTimeoutsStillFireDuringUnconfirmedCandidate)
+{
+    // 爬升不到位的候选阶段：帧间隔 0.3s 让确认计数停在 1，search_climb_timeout 仍应直接 LAND。
+    auto cfg = test_config();
+    cfg.capture_confirm_frames = 3;
+    cfg.search_timeout = 0.5;
+    cfg.search_climb_timeout = 0.8;
+    cfg.marker_stale_timeout = 0.5;
+    cfg.max_retries = 2;
+    MissionController c(cfg);
+    ControllerInput in = base_input();
+    drive_to_search(c, in);
+    in.now_sec += 0.6;
+    push_no_sample(in);
+    auto out = c.tick(in);
+    ASSERT_EQ(c.state(), State::SEARCH_CLIMB);
+
+    for(int i = 0; i < 2; ++i)
+    {
+        in.now_sec += 0.3;
+        push_sample(in);
+        out = c.tick(in);
+        ASSERT_EQ(c.state(), State::SEARCH_CLIMB);
+    }
+    in.now_sec += 0.3;  // 进入爬升后 0.9s > 0.8s，且本帧确认计数仍只有 1
+    push_sample(in);
+    out = c.tick(in);
+    ASSERT_EQ(c.state(), State::LAND);
+    ASSERT_TRUE(out.log_error);
+    ASSERT_NE(out.log_text.find("爬升超时"), std::string::npos);
+
+    // 到达重试高度后的候选阶段：帧间隔 0.3s 让计数停在 1，research_timeout 仍应继续升高重试。
+    auto cfg2 = cfg;
+    cfg2.research_timeout = 0.4;
+    cfg2.search_climb_timeout = 5.0;
+    MissionController c2(cfg2);
+    ControllerInput in2 = base_input();
+    drive_to_search(c2, in2);
+    in2.now_sec += 0.6;
+    push_no_sample(in2);
+    c2.tick(in2);
+    ASSERT_EQ(c2.state(), State::SEARCH_CLIMB);
+    const double alt1 = c2.target_altitude();
+    in2.alt = alt1;
+    in2.now_sec += 0.1;
+    push_no_sample(in2);
+    c2.tick(in2);  // 到位，climb_reached_=true 并重置研究计时
+
+    in2.now_sec += 0.3;
+    push_sample(in2);
+    c2.tick(in2);
+    ASSERT_EQ(c2.state(), State::SEARCH_CLIMB);
+    in2.now_sec += 0.3;  // 研究计时 0.6s > 0.4s，本帧确认计数只有 1
+    push_sample(in2);
+    const auto out2 = c2.tick(in2);
+    ASSERT_EQ(c2.state(), State::SEARCH_CLIMB);
+    ASSERT_NEAR(c2.target_altitude(), alt1 + cfg2.retry_height, 1e-9);
+    ASSERT_FALSE(out2.log_error);
+    ASSERT_NE(out2.log_text.find("继续升高重试"), std::string::npos);
 }
 
 TEST(MissionController, SearchClimbTimeoutLandsDirectly)

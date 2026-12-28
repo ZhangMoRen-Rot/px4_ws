@@ -65,6 +65,12 @@ def generate_launch_description():
         description="到达重试高度后重新搜索的超时时间(s)"
     )
     research_timeout = LaunchConfiguration('research_timeout')
+    capture_confirm_frames_arg = DeclareLaunchArgument(
+        "capture_confirm_frames",
+        default_value='3',
+        description="首次捕获需要连续确认的帧数"
+    )
+    capture_confirm_frames = LaunchConfiguration('capture_confirm_frames')
     arrive_dist_arg = DeclareLaunchArgument(
         "arrive_dist",
         default_value='0.1',
@@ -220,6 +226,7 @@ def generate_launch_description():
         retry_height_arg,
         max_retries_arg,
         research_timeout_arg,
+        capture_confirm_frames_arg,
         arrive_dist_arg,
         align_hold_time_arg,
         align_timeout_arg,
@@ -295,6 +302,7 @@ def generate_launch_description():
                 "retry_height": ParameterValue(retry_height, value_type=float),
                 "max_retries": ParameterValue(max_retries, value_type=int),
                 "research_timeout": ParameterValue(research_timeout, value_type=float),
+                "capture_confirm_frames": ParameterValue(capture_confirm_frames, value_type=int),
                 "arrive_dist": ParameterValue(arrive_dist, value_type=float),
                 "align_hold_time": ParameterValue(align_hold_time, value_type=float),
                 "align_timeout": ParameterValue(align_timeout, value_type=float),

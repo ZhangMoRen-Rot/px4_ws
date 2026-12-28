@@ -80,6 +80,8 @@ void MissionController::reset_vision_stream()
     last_board_yaw_time_ = -1.0;
     recovery_confirm_ = 0;
     recovery_last_confirm_stamp_ = -1.0;
+    capture_confirm_ = 0;
+    capture_last_confirm_stamp_ = -1.0;
 }
 
 void MissionController::transition_to(State s, double now, ControllerOutput& out)
@@ -99,11 +101,15 @@ void MissionController::transition_to(State s, double now, ControllerOutput& out
             target_altitude_ = cfg_.takeoff_height;
             climb_reached_ = false;
             recovery_ = Recovery::INACTIVE;
+            capture_confirm_ = 0;
+            capture_last_confirm_stamp_ = -1.0;
             reset_median();
             break;
         case State::SEARCH_CLIMB:
             climb_reached_ = false;
             recovery_ = Recovery::INACTIVE;
+            capture_confirm_ = 0;
+            capture_last_confirm_stamp_ = -1.0;
             break;
         case State::TRACK:
             recovery_ = Recovery::INACTIVE;
@@ -169,6 +175,29 @@ double MissionController::median_dist() const
     if(b > c) std::swap(b, c);
     if(a > b) std::swap(a, b);
     return b;
+}
+
+void MissionController::update_confirm_frames_(int &count, double &last_stamp,
+                                               const std::vector<VisualSample>& new_obs,
+                                               bool marker_fresh) const
+{
+    // 连续确认：只用本拍新到帧计数；目标不新鲜就清零，
+    // 相邻确认帧间隔超过 0.2s（约 3 倍正常帧间隔）视为不连续，从当前帧重新计 1。
+    constexpr double kConfirmMaxGapSec = 0.2;
+    if(!marker_fresh)
+    {
+        count = 0;
+        last_stamp = -1.0;
+        return;
+    }
+    for(const auto & obs : new_obs)
+    {
+        if(last_stamp >= 0.0 && obs.stamp_sec - last_stamp > kConfirmMaxGapSec)
+            count = 1;
+        else
+            ++count;
+        last_stamp = obs.stamp_sec;
+    }
 }
 
 bool MissionController::alt_reached(double alt, double target) const
@@ -277,6 +306,8 @@ double MissionController::update_clock_and_pause_(const ControllerInput& in, Con
         aligning_ = false;
         recovery_confirm_ = 0;
         recovery_last_confirm_stamp_ = -1.0;
+        capture_confirm_ = 0;
+        capture_last_confirm_stamp_ = -1.0;
         was_paused_ = false;
         if(out.event != Event::WARN_CLOCK_JUMP)
             out.event = Event::RECOVER_ODOM_PAUSE;
@@ -357,26 +388,8 @@ ControllerOutput MissionController::tick(const ControllerInput& in)
         }
         else
         {
-            // 连续确认：只对 marker 仍新鲜的新观测计数；新鲜度断掉或相邻确认帧
-            // 间隔过大（>0.2s，约 3 倍正常帧间隔）都视为不连续，重新从当前帧计数。
-            constexpr double kConfirmMaxGapSec = 0.2;
-            if(!marker_detected_)
-            {
-                recovery_confirm_ = 0;
-                recovery_last_confirm_stamp_ = -1.0;
-            }
-            else if(!new_obs.empty())
-            {
-                for(const auto & obs : new_obs)
-                {
-                    if(recovery_last_confirm_stamp_ >= 0.0 &&
-                       obs.stamp_sec - recovery_last_confirm_stamp_ > kConfirmMaxGapSec)
-                        recovery_confirm_ = 1;
-                    else
-                        ++recovery_confirm_;
-                    recovery_last_confirm_stamp_ = obs.stamp_sec;
-                }
-            }
+            update_confirm_frames_(recovery_confirm_, recovery_last_confirm_stamp_,
+                                   new_obs, marker_detected_);
 
             if(recovery_confirm_ >= cfg_.reacquire_confirm_frames)
             {
@@ -644,7 +657,9 @@ ControllerOutput MissionController::tick(const ControllerInput& in)
                 }
                 break;
             case State::SEARCH:
-                if(marker_detected_)
+                update_confirm_frames_(capture_confirm_, capture_last_confirm_stamp_,
+                                       new_obs, marker_detected_);
+                if(marker_detected_ && capture_confirm_ >= cfg_.capture_confirm_frames)
                 {
                     out.log_text = "捕获标记,开始对准";
                     transition_to(State::TRACK, now, out);
@@ -666,7 +681,9 @@ ControllerOutput MissionController::tick(const ControllerInput& in)
                 }
                 break;
             case State::SEARCH_CLIMB:
-                if(marker_detected_)
+                update_confirm_frames_(capture_confirm_, capture_last_confirm_stamp_,
+                                       new_obs, marker_detected_);
+                if(marker_detected_ && capture_confirm_ >= cfg_.capture_confirm_frames)
                 {
                     out.log_text = "捕获标记,开始对准";
                     transition_to(State::TRACK, now, out);

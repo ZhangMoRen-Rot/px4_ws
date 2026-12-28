@@ -258,6 +258,7 @@ assets/aruco_pad/materials/textures/aruco_marker_hybrid.png
 | `retry_height` | 0.5 | 每次搜索重试升高高度（m） |
 | `max_retries` | 3 | 搜索重试最大次数 |
 | `research_timeout` | 1.0 | 到达重试高度后重新搜索超时（s） |
+| `capture_confirm_frames` | 3 | 首次捕获连续确认帧数（相邻帧间隔 ≤0.2 s） |
 | `arrive_dist` | 0.1 | 对准完成阈值（m） |
 | `align_hold_time` | 2.0 | 连续对准多久后下降（s） |
 | `align_timeout` | 20.0 | 对准总超时（s），超时转 LAND 报错 |

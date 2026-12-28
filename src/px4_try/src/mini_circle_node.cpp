@@ -104,6 +104,8 @@ MiniCircleNode::MiniCircleNode() : Node("mini_circle")
     cfg.max_retries = static_cast<int>(this->get_parameter("max_retries").as_int());
     declare_parameter("research_timeout", cfg.research_timeout);
     cfg.research_timeout = this->get_parameter("research_timeout").as_double();
+    declare_parameter("capture_confirm_frames", cfg.capture_confirm_frames);
+    cfg.capture_confirm_frames = static_cast<int>(this->get_parameter("capture_confirm_frames").as_int());
     declare_parameter("arrive_dist", cfg.arrive_dist);
     cfg.arrive_dist = this->get_parameter("arrive_dist").as_double();
     declare_parameter("align_hold_time", cfg.align_hold_time);

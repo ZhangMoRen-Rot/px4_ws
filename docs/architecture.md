@@ -196,7 +196,7 @@ WAIT (1s)
  → OFFBOARD_REQ（请求切 OFFBOARD，等 status.offboard；5s 超时：已解锁转 LAND，否则 DONE）
  → ARM_REQ（请求解锁，等 armed；5s 超时 → DONE）
  → TAKEOFF（目标高度 target_altitude，等 alt >= target - 0.1；20s 超时或掉出 Offboard → LAND）
- → SEARCH（检测到目标 → TRACK，开始算 align_timeout 总预算）
+ → SEARCH（连续 capture_confirm_frames=3 帧确认目标 → TRACK，开始算 align_timeout 总预算）
 TRACK（servo；连续 3 点中值 dist < arrive_dist 持续 align_hold_time=2s → DESCEND）
 DESCEND（目标高度以 descend_rate 下降，同时 servo；alt <= land_alt+0.05 → HOLD）
 HOLD（保持 1.2m 跟踪；hold_duration=2s 且中值误差 < arrive_dist 且 alt <= land_alt+0.1 → FINAL_DESCENT）
@@ -213,7 +213,7 @@ LAND（请求 PX4 NAV_LAND，停止发 setpoint，等待 !armed）
 - `SEARCH`：超过 `search_timeout=5s` 且 `retry_count_ < max_retries=3`：`++retry_count_`，`target_altitude_ += retry_height=0.5`，转 `SEARCH_CLIMB`；否则 LAND 报错“搜索超时,超过最大重试次数”。
 - `SEARCH_CLIMB` 前半段（`!climb_reached_`）：等 `alt_reached`（±0.15m）到达目标高度后置 `climb_reached_=true` 并重置计时；等待超过 `search_climb_timeout=5s` 仍未到位则直接 LAND 报错“重试爬升超时,直接降落”。
 - `SEARCH_CLIMB` 后半段：到达重试高度后等 `research_timeout=1s` 仍未捕获，若 `retry_count_ < max_retries` 则再升 `retry_height` 继续爬升重试；否则 LAND 报错。
-- 任一搜索/爬升阶段只要 `marker_detected_` 成立，立即转 `TRACK` 并重置 `align_budget_start_sec_`（对准总预算起点）。
+- 捕获连续确认：`SEARCH` 与 `SEARCH_CLIMB` 看到 `marker_detected_` 后不立即转 `TRACK`，需本拍新到帧连续累计 `capture_confirm_frames=3`（相邻帧图像时间戳间隔 ≤0.2s；目标不新鲜、断流恢复或切换状态清零；≤1 等价单帧即捕获）。确认满足才转 `TRACK` 并重置 `align_budget_start_sec_`（对准总预算起点）。未确认期间搜索/研究/爬升超时仍照常生效，不会卡死。`capture_confirm_frames` 由 `ControllerConfig` 定义，节点 declare，launch 可覆盖。
 
 ### 8.3 丢失恢复（正交 Recovery）
 
