@@ -31,6 +31,7 @@ add_executable(mini_circle
   src/mini_circle_node.cpp
   src/vision_servo.cpp
   src/mission_controller.cpp
+  src/safety_policy.cpp
 )
 target_include_directories(mini_circle PRIVATE include)
 ament_target_dependencies(mini_circle rclcpp rcl_interfaces sensor_msgs geometry_msgs tf2_ros tf2_geometry_msgs px4_msgs)
@@ -74,8 +75,15 @@ if(BUILD_TESTING)
     test/test_mission_controller.cpp
     src/mission_controller.cpp
     src/vision_servo.cpp
+    src/safety_policy.cpp
   )
   target_include_directories(test_mission_controller PRIVATE include)
+
+  ament_add_gtest(test_safety_policy
+    test/test_safety_policy.cpp
+    src/safety_policy.cpp
+  )
+  target_include_directories(test_safety_policy PRIVATE include)
 endif()
 
 ament_package()

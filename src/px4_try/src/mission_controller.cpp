@@ -1,4 +1,5 @@
 #include "px4_try/mission_controller.hpp"
+#include "px4_try/safety_policy.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -115,6 +116,12 @@ bool MissionController::in_mission_state() const
            state_ == State::HOLD || state_ == State::FINAL_DESCENT;
 }
 
+bool MissionController::is_mission_phase() const
+{
+    return state_ == State::SEARCH || state_ == State::SEARCH_CLIMB ||
+           in_mission_state();
+}
+
 bool MissionController::recovery_allowed() const
 {
     return state_ == State::TRACK || state_ == State::DESCEND || state_ == State::HOLD;
@@ -200,13 +207,8 @@ void MissionController::finish_recovery(const ControllerInput& in, ControllerOut
     out.filter_reset = true;
 }
 
-ControllerOutput MissionController::tick(const ControllerInput& in)
+double MissionController::update_clock_and_pause_(const ControllerInput& in, ControllerOutput& out)
 {
-    ControllerOutput out;
-    out.from_state = state_;
-    out.to_state = state_;
-    out.target_altitude = target_altitude_;
-
     const double now = in.now_sec;
     const bool clock_jump_back = last_tick_sec_ > 0.0 && now < last_tick_sec_ - 0.5;
     if(clock_jump_back)
@@ -268,10 +270,23 @@ ControllerOutput MissionController::tick(const ControllerInput& in)
         was_paused_ = true;
         pause_start_sec_ = now;
     }
+    return dt;
+}
+
+ControllerOutput MissionController::tick(const ControllerInput& in)
+{
+    ControllerOutput out;
+    out.from_state = state_;
+    out.to_state = state_;
+    out.target_altitude = target_altitude_;
+
+    const double now = in.now_sec;
+    const double dt = update_clock_and_pause_(in, out);
 
     // ===== Step 2: 全局守卫（G1 强降优先；G2 冻结非 LAND/DONE，但不拦 LAND/DONE 的 disarm/shutdown） =====
-    if(state_ != State::LAND && state_ != State::DONE &&
-       in.armed && in.odom_stale_sec > cfg_.odom_lost_land_timeout)
+    const OdomGuardAction odom_guard =
+        SafetyPolicy::evaluate_odom_guard(state_, in.armed, in.odom_stale_sec, cfg_);
+    if(odom_guard == OdomGuardAction::kForceLand)
     {
         out.log_text = "里程计断流超时,强制降落";
         out.log_error = true;
@@ -281,7 +296,7 @@ ControllerOutput MissionController::tick(const ControllerInput& in)
         out.target_altitude = target_altitude_;
         return out;
     }
-    if(paused && state_ != State::LAND && state_ != State::DONE)
+    if(odom_guard == OdomGuardAction::kFreeze)
     {
         out.event = Event::WARN_ODOM_PAUSE;
         out.log_text = fmt("里程计断流 %.1f s,任务决策已冻结,仅保持 offboard 心跳", in.odom_stale_sec);
@@ -489,9 +504,7 @@ ControllerOutput MissionController::tick(const ControllerInput& in)
 
         // 与旧节点一致：近距看到板只在任务阶段记录；进入 LAND 后停更，
         // 否则持续近距视觉会让“3.5s 未 landed 主动上锁兜底”永不触发。
-        const bool tracking_phase =
-            state_ == State::SEARCH || state_ == State::SEARCH_CLIMB || in_mission_state();
-        if(tracking_phase && obs.dist_3d > 0.0 && obs.dist_3d < cfg_.close_land_dist)
+        if(is_mission_phase() && obs.dist_3d > 0.0 && obs.dist_3d < cfg_.close_land_dist)
             land_close_sec_ = now;
 
         if(recovery_ == Recovery::INACTIVE &&
@@ -524,9 +537,7 @@ ControllerOutput MissionController::tick(const ControllerInput& in)
 
     // 全局 offboard 守卫：与旧 FlightStateMachine 的 MISSION 分支一致，
     // 任务期间 PX4 掉出 OFFBOARD 立即转 LAND，不再继续对准/下降计时。
-    const bool mission_phase = state_ == State::SEARCH || state_ == State::SEARCH_CLIMB ||
-                               in_mission_state();
-    if(mission_phase && !in.offboard)
+    if(is_mission_phase() && !in.offboard)
     {
         go_land("px4已经退出offboard,任务终止", true);
     }
@@ -842,9 +853,8 @@ ControllerOutput MissionController::tick(const ControllerInput& in)
     out.disarm_visual_fallback = false;
     if(state_ == State::LAND && in.armed)
     {
-        const bool close_fallback = land_close_sec_ > 0.0 &&
-            (now - state_enter_sec_ > 3.5) && (now - land_close_sec_ > 2.0) &&
-            (in.alt <= cfg_.touchdown_alt + 0.25);
+        const bool close_fallback = SafetyPolicy::allow_land_close_fallback(
+            now, state_enter_sec_, land_close_sec_, in.alt, cfg_);
         if(in.landed)
         {
             out.request_disarm = true;

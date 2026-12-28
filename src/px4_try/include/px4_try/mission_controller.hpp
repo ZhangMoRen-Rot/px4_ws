@@ -163,7 +163,9 @@ private:
     double median_dist() const;
     bool alt_reached(double alt, double target) const;
     bool in_mission_state() const;
+    bool is_mission_phase() const;
     bool recovery_allowed() const;
+    double update_clock_and_pause_(const ControllerInput& in, ControllerOutput& out);
     void capture_handoff(const ControllerInput& in);
     void start_recovery(Recovery r, double now, bool climbed);
     void finish_recovery(const ControllerInput& in, ControllerOutput& out);
