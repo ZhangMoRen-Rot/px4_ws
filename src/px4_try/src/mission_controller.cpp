@@ -672,6 +672,10 @@ ControllerOutput MissionController::tick(const ControllerInput& in)
                         out.from_state = state_;
                         out.to_state = state_;
                     }
+                    else if(now - state_enter_sec_ > cfg_.search_climb_timeout)
+                    {
+                        go_land("重试爬升超时,直接降落", true);
+                    }
                 }
                 else if(now - state_enter_sec_ > cfg_.research_timeout)
                 {

@@ -96,6 +96,8 @@ MiniCircleNode::MiniCircleNode() : Node("mini_circle")
     cfg.takeoff_height = this->get_parameter("takeoff_height").as_double();
     declare_parameter("search_timeout", cfg.search_timeout);
     cfg.search_timeout = this->get_parameter("search_timeout").as_double();
+    declare_parameter("search_climb_timeout", cfg.search_climb_timeout);
+    cfg.search_climb_timeout = this->get_parameter("search_climb_timeout").as_double();
     declare_parameter("arrive_dist", cfg.arrive_dist);
     cfg.arrive_dist = this->get_parameter("arrive_dist").as_double();
     declare_parameter("align_hold_time", cfg.align_hold_time);
@@ -561,5 +563,10 @@ void MiniCircleNode::send_arm(bool arm)
     VehicleCommand cmd{};
     cmd.command = VehicleCommand::VEHICLE_CMD_COMPONENT_ARM_DISARM;
     cmd.param1 = arm ? 1.0f : 0.0f;   // 0 上锁,1 解锁
+    // param2 保持 0（非强制上锁）：PX4 只在自身已判定 landed/maybe_landed 时才接受，
+    // 否则拒绝。所以 LAND 阶段的“近距视觉兜底上锁”在 PX4 迟迟不认落地时实际不会生效，
+    // 正常落地靠 PX4 的 COM_DISARM_LAND 自动上锁。暂不改成 param2=21196 强制上锁：
+    // 断流时若用陈旧低高度判断贴地，可能在低空空中切电机，风险大；
+    // 将来若启用，必须同时加 odom 新鲜度门控并补测试。
     publish_command(cmd);
 }

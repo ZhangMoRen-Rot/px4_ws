@@ -723,6 +723,92 @@ TEST(MissionController, SearchTimeoutRaisesAndRetriesThenLands)
     ASSERT_TRUE(out.log_error);
 }
 
+TEST(MissionController, SearchClimbTimeoutLandsDirectly)
+{
+    auto cfg = test_config();
+    cfg.max_retries = 2;
+    cfg.search_timeout = 0.5;
+    cfg.search_climb_timeout = 0.8;
+    MissionController c(cfg);
+    ControllerInput in = base_input();
+    drive_to_search(c, in);
+    const double alt0 = c.target_altitude();
+
+    // 搜索超时 -> 进入 SEARCH_CLIMB 并抬高一档目标高度
+    in.now_sec += 0.6;
+    push_no_sample(in);
+    auto out = c.tick(in);
+    ASSERT_EQ(c.state(), State::SEARCH_CLIMB);
+    ASSERT_NEAR(c.target_altitude(), alt0 + cfg.retry_height, 1e-9);
+
+    // 高度始终没到目标高度: 未超时保持 SEARCH_CLIMB
+    in.alt = c.target_altitude() - 0.5;
+    in.now_sec += 0.7;
+    out = c.tick(in);
+    ASSERT_EQ(c.state(), State::SEARCH_CLIMB);
+
+    // 超过 search_climb_timeout: 不重试,直接转 LAND 降落
+    in.now_sec += 0.2;
+    out = c.tick(in);
+    ASSERT_EQ(c.state(), State::LAND);
+    ASSERT_EQ(out.from_state, State::SEARCH_CLIMB);
+    ASSERT_EQ(out.to_state, State::LAND);
+    ASSERT_TRUE(out.request_land);
+    ASSERT_TRUE(out.log_error);
+    ASSERT_NE(out.log_text.find("爬升超时"), std::string::npos);
+}
+
+TEST(MissionController, SearchClimbTimeoutResetsOnReachAndRetry)
+{
+    auto cfg = test_config();
+    cfg.max_retries = 3;
+    cfg.search_timeout = 0.5;
+    cfg.search_climb_timeout = 0.8;
+    cfg.research_timeout = 1.0;
+    MissionController c(cfg);
+    ControllerInput in = base_input();
+    drive_to_search(c, in);
+
+    // 搜索超时 -> 进入 SEARCH_CLIMB(目标 3.5m)
+    in.now_sec += 0.6;
+    push_no_sample(in);
+    auto out = c.tick(in);
+    ASSERT_EQ(c.state(), State::SEARCH_CLIMB);
+    const double alt1 = c.target_altitude();
+
+    // 到达目标高度: 重置计时,开始研究窗口
+    in.alt = alt1;
+    in.now_sec += 0.1;
+    out = c.tick(in);
+    ASSERT_EQ(c.state(), State::SEARCH_CLIMB);
+    ASSERT_NE(out.log_text.find("到达重试高度"), std::string::npos);
+
+    // 距进入已超过 search_climb_timeout,但距到位未超过 research_timeout:
+    // 不应误触发爬升超时
+    in.now_sec += 0.75;
+    out = c.tick(in);
+    ASSERT_EQ(c.state(), State::SEARCH_CLIMB);
+
+    // 研究超时 -> 继续升高重试,新一档重新给满 search_climb_timeout
+    in.now_sec += 0.3;
+    out = c.tick(in);
+    ASSERT_EQ(c.state(), State::SEARCH_CLIMB);
+    ASSERT_NEAR(c.target_altitude(), alt1 + cfg.retry_height, 1e-9);
+
+    // 高度没跟上: 未超过新一档超时保持 SEARCH_CLIMB
+    in.now_sec += 0.7;
+    out = c.tick(in);
+    ASSERT_EQ(c.state(), State::SEARCH_CLIMB);
+
+    // 超过新一档爬升超时 -> 直接转 LAND
+    in.now_sec += 0.2;
+    out = c.tick(in);
+    ASSERT_EQ(c.state(), State::LAND);
+    ASSERT_TRUE(out.request_land);
+    ASSERT_TRUE(out.log_error);
+    ASSERT_NE(out.log_text.find("爬升超时"), std::string::npos);
+}
+
 TEST(MissionController, MisalignedTimeoutFailsToLand)
 {
     auto cfg = test_config();

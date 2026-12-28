@@ -113,6 +113,7 @@ struct ControllerConfig {
     double retry_height = 0.5;
     int max_retries = 3;
     double research_timeout = 1.0;
+    double search_climb_timeout = 5.0;
     double descend_rate = 0.3;
     double land_alt = 1.2;
     double descent_timeout = 20.0;
