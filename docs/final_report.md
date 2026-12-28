@@ -38,13 +38,13 @@ aruco_detector（混合多尺度板检测 + 联合 PnP）
 mini_circle_node
   ├─ /aruco/pose 回调：只入队
   ├─ 10 Hz tick：drain_pose_queue → TF → KF 更新 → predict 外推
-  ├─ MissionStateMachine：搜索/对准/下降/保持/末段/重捕
-  ├─ FlightStateMachine：WAIT/STREAM/OFFBOARD/ARM/TAKEOFF/MISSION/LAND/DONE
+  ├─ MissionController：单一状态机 WAIT/STREAM/OFFBOARD_REQ/ARM_REQ/TAKEOFF/SEARCH/SEARCH_CLIMB/TRACK/DESCEND/HOLD/FINAL_DESCENT/LAND/DONE
+  ├─ 正交 Recovery：HOLD_WAIT/CLIMBING/SAFE_SEARCH + SafetyPolicy 安全策略
   └─ /fmu/in/trajectory_setpoint、/fmu/in/offboard_control_mode、/fmu/in/vehicle_command
         ▼
 PX4（Offboard 位置+速度+加速度前馈 + 偏航/偏航角速度前馈）
         ▲
-        │ /fmu/out/vehicle_odometry、/fmu/out/vehicle_status、/fmu/out/vehicle_land_detected
+        │ /fmu/out/vehicle_odometry、/fmu/out/vehicle_status
         │
 Gazebo / TurtleBot3：move_pad.py 发 /cmd_vel 让小车绕圈；板固定在车顶
 ```
@@ -53,8 +53,10 @@ Gazebo / TurtleBot3：move_pad.py 发 /cmd_vel 让小车绕圈；板固定在车
 
 | 模块 | 文件 | 职责 |
 |---|---|---|
-| 主节点 | `src/px4_try/src/mini_circle_node.cpp` | 订阅/发布、TF 队列、看门狗、KF 调用、偏航、状态机调度、LAND 兜底 |
-| 纯逻辑状态机 | `mission_state_machine.*`、`flight_state_machine.*` | 任务阶段与飞行模式，不依赖 ROS |
+| 主节点 | `src/px4_try/src/mini_circle_node.cpp` | ROS 适配层：订阅/发布、TF 队列、参数读取、执行 `ControllerOutput` |
+| 控制器 | `mission_controller.*` | 唯一决策者：主状态机、正交 Recovery、KF 调用、偏航、高度积分、setpoint、LAND/DONE |
+| 安全策略 | `safety_policy.*` | 无状态策略：里程计断流守卫、LAND 近距视觉兜底许可 |
+| 遗留对照 | `mission_state_machine.*`、`flight_state_machine.*` | 方案 2 重构前代码，主节点不再使用 |
 | 视觉伺服 | `vision_servo.*` | 6 状态 CA-KF、预测/外推、相位超前、限幅、参数结构体 |
 | 检测器 | `aruco_detector.cpp` + `third_party/aruco2/` | 标准 ArUco + fractal marker 检测、联合 PnP、野值闸门 |
 | 启动/配置 | `mini_circle.launch.py`、`config/servo_params.yaml` | 参数、仿真时钟、外参、节点启动 |
@@ -74,7 +76,7 @@ Gazebo / TurtleBot3：move_pad.py 发 /cmd_vel 让小车绕圈；板固定在车
 
 关键转换：
 
-1. `/aruco/pose` 位置在 `camera_down_link`；转到 `base_link` 得 `marker_dx_ = x`、`marker_dy_ = -y`；转到 `local_origin` 后 `marker_wx_ = ENU y`、`marker_wy_ = ENU x`。
+1. `/aruco/pose` 位置在 `camera_down_link`；转到 `base_link` 得 `VisualSample.body_dx = x`、`body_dy_frd = -y`；转到 `local_origin` 后 `world_x = ENU y`、`world_y = ENU x`。
 2. **必须用 `local_origin` 而不是 `world`**：两者有约 1 m 固定偏移；历史错误曾让误差从 15.7 cm 恶化到 127.9 cm。
 3. 偏航直接取板 +x 轴（车头方向）：由 `/aruco/pose` 姿态经 TF 转到 `local_origin`，取旋转矩阵第一列得 `yaw_enu`，再 `yaw_ned = wrapPi(π/2 - yaw_enu)`。板法向 z > 0.85 才认为姿态可信。
 
@@ -120,7 +122,7 @@ Gazebo / TurtleBot3：move_pad.py 发 /cmd_vel 让小车绕圈；板固定在车
 - 10 Hz tick 中 `age = now_sec - marker_stamp`，按匀加速模型外推到当前 tick（最多 0.45 s）；
 - 位置默认使用 KF 位置 `fx_/fy_`（`use_kf_position=true`），速度/加速度也用 KF 状态；
 - 加速度相位超前：按 `ω = min(acc/speed, 2.0)` 旋转加速度向量方向，旋转角 `ω * acc_phase_lead`，限幅 ±0.7 rad，保持幅值；
-- 输出硬限幅：速度 ±0.5 m/s、加速度 ±0.30 m/s²；位置目标相对 odom 最多领先 `kMaxStep=0.35 m`；
+- 输出硬限幅：速度 ±0.5 m/s、加速度 ±0.30 m/s²（`vision.max_vel`/`vision.max_acc`）；位置目标相对 odom 最多领先 `VisionServo::kMaxStep=0.35 m`；
 - 启动/重捕后 1 s smoothstep 平滑位置与前馈；偏航 1 s 门控。
 
 ### 5.3 偏航与 yawspeed
@@ -139,18 +141,19 @@ Gazebo / TurtleBot3：move_pad.py 发 /cmd_vel 让小车绕圈；板固定在车
 
 ## 6. 任务状态机与安全策略
 
-- **FlightStateMachine**：WAIT → STREAM → OFFBOARD_REQ → ARM_REQ → TAKEOFF → MISSION → LAND → DONE。
-- **MissionStateMachine**：SEARCHING → TRACKING → DESCENDING → HOLD → FINAL_DESCENT；异常时进入 REACQUIRE/RESEARCH，必要时返回 FAILED 触发 PX4 LAND。`FINAL_DESCENT` 完成或失败后由飞行状态机切到 `LAND`，不存 `LANDING` 占位状态；任务状态机只在飞行状态机处于 `MISSION` 时被 tick。
-- **状态所有权**：任务状态机的 `set()` 已私有化，外部只在 `start_mission` 上升沿调用 `start_search(now)`；里程计断流作为 `FlightInput.odom_stale_sec` 事实传入，由 `FlightStateMachine` 全局守卫统一决定冻结/强制转 `LAND`，节点只执行心跳、LAND 重发和停止 setpoint。
+- **单一所有权控制器**：`MissionController::tick()` 是唯一决策点，主状态 `WAIT → STREAM → OFFBOARD_REQ → ARM_REQ → TAKEOFF → SEARCH → TRACK → DESCEND → HOLD → FINAL_DESCENT → LAND → DONE`，另含 `SEARCH_CLIMB`（搜索重试爬升）。节点 `mini_circle_node` 只做 ROS 适配（订阅/发布、TF 打包 `VisualSample`、参数读取、执行 `ControllerOutput`），不保存任务/控制状态。
+- **正交丢失恢复**：`Recovery = INACTIVE / HOLD_WAIT / CLIMBING / SAFE_SEARCH`，不把重捕/丢失混进主状态。
+- **无状态安全策略**：`SafetyPolicy::evaluate_odom_guard` 决定断流冻结（G2）或强制转 `LAND`（G1，已解锁且断流超过 `odom_lost_land_timeout=3 s`，`LAND/DONE` 不受守卫拦截）；`allow_land_close_fallback` 决定 LAND 近距视觉兜底上锁许可。真正状态切换/日志/动作仍由 `MissionController` 完成。
 
 关键策略：
 
-1. **对准**：连续 3 点中值误差 < `arrive_dist` 持续 `align_hold_time` 才下降；`align_timeout=20 s` 是从进入 TRACKING 起的总预算，超时未稳定则 FAILED → PX4 LAND（受控中止，`<=0` 关闭）。
-2. **下降**：DESCENDING 降到 `land_alt=1.2 m` 进入 HOLD；下降中丢视觉短时冻结、暂停下降。
-3. **低空保持**：HOLD 更新中值窗口，`hold_duration=2 s` 且误差稳定后进入 FINAL_DESCENT；`hold_timeout=20 s` 超时兜底。
-4. **末段**：FINAL_DESCENT 以 `final_descend_rate=0.2 m/s` 降到 `touchdown_alt=0.20 m` 交接 PX4 LAND；短时丢视觉容忍 `final_lost_timeout=0.5 s`，超时且最后距离 <0.4 m 才允许转 LAND，否则爬升重捕。
-5. **丢失重捕**：TRACKING/DESCENDING/HOLD 丢失超过 `lost_hold_time=0.5 s` 进入 REACQUIRE；超 `lost_retry_timeout=3 s` 爬升到 `retry_alt=2.0 m`；总超时 15 s、爬升超时 5 s；重捕需连续 3 帧，成功后重置 KF 并平滑接入。
-6. **触地兜底**：LAND 阶段若 PX4 `land_detected` 不触发，节点在“近距视觉确认（<0.4 m）+ 3.5 s”后主动发 disarm 兜底。`tools/move_pad.py` 的 `stop_on_land` 默认关闭，需要时可显式开启。
+1. **对准**：TRACK 中连续 3 点中值误差 < `arrive_dist` 持续 `align_hold_time` 才下降；`align_timeout=20 s` 是从首次捕获进入 TRACK 起的总预算（恢复重入不重置），超时未稳定则转 PX4 LAND 报错（`<=0` 关闭）。
+2. **下降**：DESCEND 降到 `land_alt=1.2 m` 进入 HOLD；下降中丢视觉短时冻结、暂停下降。
+3. **低空保持**：HOLD 更新中值窗口，`hold_duration=2 s` 且误差稳定后进入 FINAL_DESCENT；`hold_timeout=20 s` 超时兜底（仅在 `final_descent && hold_duration>0` 时生效）。
+4. **末段**：FINAL_DESCENT 以 `final_descend_rate=0.2 m/s` 降到 `touchdown_alt=0.20 m` 交接 PX4 LAND；短时丢视觉容忍 `final_lost_timeout=0.5 s`，超时后若已贴近板面高度或最后 3D 距离 <`close_land_dist=0.4 m` 才允许转 LAND，否则进入 `Recovery::CLIMBING` 爬升重捕；`final_descent_timeout=15 s` 超时转 LAND。
+5. **丢失重捕**：TRACK/DESCEND/HOLD 丢失超过 `lost_hold_time=0.5 s` 进入 `Recovery::HOLD_WAIT`；超过 `lost_retry_timeout=3 s` 且高度不足则转 `CLIMBING` 爬到 `retry_alt=2.0 m` 后进入 `SAFE_SEARCH`；总超时 `reacquire_total_timeout=15 s`、爬升超时 `reacquire_climb_timeout=5 s`；重捕需连续 3 帧（相邻帧间隔 ≤0.2 s）确认，成功后重置 KF 并 1 s 平滑接入，且不重置对准总预算。
+6. **搜索重试**：SEARCH 超时 `search_timeout=5 s` 后升高 `retry_height=0.5 m` 进入 SEARCH_CLIMB，最多 `max_retries=3` 次；爬升等待超过 `search_climb_timeout=5 s` → 直接 LAND；到达重试高度后重新搜索 `research_timeout=1 s`，仍未捕获则继续升高重试，超过次数转 LAND。
+7. **触地兜底**：正常落地靠 PX4 land detector + `COM_DISARM_LAND` 自动上锁；控制器的近距视觉兜底意图在 `land_close_sec_>0`、进入 LAND 超过 3.5 s、近距视觉超过 2 s、`alt <= touchdown_alt+0.25` 时请求 disarm，但当前 `send_arm(false)` 的 `param2=0`（非强制），PX4 仅在自身判定 landed/maybe_landed 时接受，故该兜底在 PX4 未判定落地时实际不生效。`tools/move_pad.py` 的 `stop_on_land` 默认关闭，需要时可显式开启。
 
 > 注意：主动 disarm 兜底是为移动板接触导致 PX4 EKF/land detector 速度发散而加的**仿真安全补丁**；真机不能直接照搬，真机需重新确认上锁判据与 failsafe。
 
@@ -209,15 +212,15 @@ DISPLAY= ros2 launch px4_try mini_circle.launch.py takeoff_height:=4.0
 - 仅提前位置（`predict_time=0.15`）失败：切向改善但径向恶化，已回退为 0。
 - 偏航从速度方向改为板姿态：FINAL `drone-cart` 从约 -10° 降到约 -3°，启动不再左右摆。
 - 启动抖动修复：1 s smoothstep、KF 初值方差降低、加速度限幅、偏航门控后，启动 0–1 s 加速度尖峰从 1.1 m/s² 降到约 0.02–0.09 m/s²。
-- 移动板 LAND 延迟：物理上早已落在板上，但 PX4 odom/land detector 因接触扰动速度发散，改为“停小车（可选）+ 近距视觉确认 3.5 s 主动 disarm 兜底”后稳定。
+- 移动板 LAND 延迟：物理上早已落在板上，但 PX4 odom/land detector 因接触扰动速度发散，历史上曾采用“停小车（可选）+ 近距视觉确认 3.5 s 主动 disarm 兜底”。现状：正常落地依赖 PX4 land detector + `COM_DISARM_LAND` 自动上锁；节点保留近距视觉 disarm 请求兜底意图，但 `send_arm(false)` 的 `param2=0` 非强制，PX4 未判定 landed/maybe_landed 时不生效（详见 architecture.md 第 10 节）。
 
 ## 9. 已知限制与真机迁移风险
 
-1. 主动 disarm 兜底是仿真补丁，真机需重新设计触地判据和 failsafe。
+1. 近距视觉 disarm 兜底意图是仿真补丁（当前 `param2=0` 非强制，PX4 未判定落地时不生效），真机需重新设计触地判据和 failsafe。
 2. 移动平台在仿真中是差速小车；真实平台动力学、打滑、坡度和通信延迟不同。
 3. 低空最后几厘米仍可能丢视觉，依赖短盲降和 PX4 LAND；真机需重新评估板尺寸、相机外参/标定、照明和运动模糊。
 4. `align_timeout` 超时直接受控转 LAND 是策略选择，真机需确认落点安全和复飞策略。
-5. 参数外置但结构常量 `kMaxStep` 仍编译期；`vision.*` 的 double 参数在 YAML 中要写小数点（如 `9.21`，不要写 `9`）。
+5. 参数外置但结构常量 `VisionServo::kMaxStep` 仍编译期；`vision.*` 的 double 参数在 YAML 中要写小数点（如 `9.21`，不要写 `9`）。
 6. 非 KF 回退路径仅用于对照实验，默认控制路径是 CA-KF + KF 位置。
 7. 目前只验证了仿真；真机需要相机内参/外参标定、时间同步、振动/延迟辨识、PX4 参数与 failsafe 联调。
 
@@ -230,7 +233,7 @@ DISPLAY= ros2 launch px4_try mini_circle.launch.py takeoff_height:=4.0
 3. **看懂一个 bag**：用 `tools/analysis/analyze_yaw3.py` 读一次结果，分清 DESC/HOLD/FINAL/LAND 和“跟踪误差/落点偏移/偏航误差”。
 4. **看懂 KF**：先用物理图像理解“位置测量 → 估计速度/加速度 → 外推到当前 tick”，再对应代码中的 F/Q/R/NIS/重初始化。
 5. **做一次单变量实验**：只改 `servo_params.yaml` 一个键（例如 `vision.max_acc`），跑 2–3 次，记录阶段指标，学会不把单次波动当结论。
-6. **状态机与安全**：沿着 `TRACKING → DESCENDING → HOLD → FINAL_DESCENT → LAND` 读状态转移，再看 REACQUIRE 的短丢/长丢/爬升/超时分支。
+6. **状态机与安全**：沿着 `TRACK → DESCEND → HOLD → FINAL_DESCENT → LAND` 读状态转移，再看正交 Recovery 的 `HOLD_WAIT/CLIMBING/SAFE_SEARCH` 短丢/长丢/爬升/超时分支。
 7. **自己改一处小功能**：例如改 `land_alt` 或 `hold_timeout`，先备份、编译、headless 验证、按统一指标对比。
 8. **最后再碰感知**：多尺度板布局和联合 PnP 涉及几何与图像，放在坐标系、滤波、状态机都理解之后。
 

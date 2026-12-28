@@ -13,7 +13,7 @@
 5. 视觉丢失按方案 A 分层处理：短时冻结、中长时重捕、超时爬升到 2.0 m、再失败安全降落；末段近距离丢视觉允许转 LAND，远距离则爬升重捕。
 6. 10 次不同初始相位/速度/半径的 headless 重复实验：10/10 成功上锁，无任务失败/降落超时；DESC/HOLD/FINAL 水平误差中位约 4.26/3.17/3.44 cm；偏航 FINAL `drone-cart` 约 -3.3°；落点偏移中位约 5.65 cm（随速度 0.10→0.20 m/s 从约 2–7 cm 增到 12–13 cm）。
 
-当前限制：只在仿真验证；稳定速度范围约 0.10–0.20 m/s；真机相机标定、时间同步、安全上锁策略还没做；launch 里 RViz/rqt 仍无条件启动。
+当前限制：只在仿真验证；稳定速度范围约 0.10–0.20 m/s；真机相机标定、时间同步、安全上锁策略还没做；launch 里 `rqt_console` 仍无条件启动（RViz 已支持 `rviz:=false` 关闭）。
 
 ## 2. 关键文件地图
 
@@ -21,12 +21,13 @@
 src/px4_try/
   include/px4_try/vision_servo.hpp      KF 参数、限幅、接口
   src/vision_servo.cpp                  CA-KF、相位超前、输出限幅
-  include/px4_try/mission_state_machine.hpp  任务参数、状态、输出
-  src/mission_state_machine.cpp         搜索/对准/下降/末段/重捕/安全兜底
-  include/px4_try/flight_state_machine.hpp
-  src/flight_state_machine.cpp          Offboard/解锁/起飞/任务/LAND/DONE
-  include/px4_try/mini_circle_node.hpp  节点成员（偏航、启动平滑、LAND 记录）
-  src/mini_circle_node.cpp              主循环、TF、偏航、setpoint、看门狗、主动上锁
+  include/px4_try/mission_controller.hpp  控制器配置/输入/输出、状态与恢复枚举
+  src/mission_controller.cpp          主线状态机、正交 Recovery、偏航、高度积分、setpoint、LAND/DONE
+  include/px4_try/safety_policy.hpp     断流守卫与 LAND 视觉兜底策略接口
+  src/safety_policy.cpp                 无状态安全策略实现
+  include/px4_try/mini_circle_node.hpp  节点成员（ROS 适配、pose 队列、TF）
+  src/mini_circle_node.cpp              ROS 适配：订阅/发布、TF、参数映射、执行 ControllerOutput
+  mission_state_machine.* / flight_state_machine.*  方案 2 重构前遗留对照代码，主节点未使用
   src/aruco_detector.cpp                标准 ArUco + aruco2 fractal 联合 PnP
   third_party/aruco2/                   vendored aruco2（Apache-2.0）
   launch/mini_circle.launch.py          launch 参数、TF、节点
@@ -53,7 +54,7 @@ docs/                                   本套交接文档
 
 - α-β-γ 是固定增益匀加速观测器，算力低、简单，但速度/加速度相位滞后大（加速度约 1.3 s / 40°），且没有不确定性和门限。
 - 6 状态 CA-KF 用位置测量估计位置/速度/加速度，配合 NIS 门限和连续拒绝重初始化；离线对比速度相位明显改善，加速度方向误差从约 40° 降到约 27°。
-- KF 并没有解决所有问题：位置精度受视觉固定偏置限制，加速度仍有约 0.78 s 滞后；后来用 `kAccPhaseLead=0.6` 做相位超前，但径向/切向存在权衡。
+- KF 并没有解决所有问题：位置精度受视觉固定偏置限制，加速度仍有约 0.78 s 滞后；后来用 `vision.acc_phase_lead=0.6` 做相位超前，但径向/切向存在权衡。
 
 ### 3.2 为什么改混合多尺度板（标准 ArUco + fractal）
 
@@ -71,7 +72,8 @@ docs/                                   本套交接文档
 ### 3.4 为什么保留 LAND 主动上锁兜底
 
 - 仿真中移动板接触会使 PX4 EKF 速度估计发散，`vehicle_land_detected.landed` 延迟约 28 s 甚至不触发。
-- 曾尝试 LAND 时停小车，仍不能保证 PX4 自动上锁；最终保留“近距视觉确认 + 3.5 s 主动 disarm”兜底，实测约 3.6 s 上锁。
+- 曾尝试 LAND 时停小车，仍不能保证 PX4 自动上锁；最终保留“近距视觉确认 + 3.5 s 主动 disarm”兜底，历史实测约 3.6 s 上锁。
+- 现状说明：该兜底的 `send_arm(false)` 的 `param2` 始终为 0（非强制），PX4 仅在自身判定 landed/maybe_landed 时接受；历史上的约 3.6 s 上锁发生在 PX4 当时已接受非强制 disarm 的运行中，若 PX4 迟迟不认落地该请求会被拒，当前不保证兜底上锁（正常落地靠 PX4 land detector + `COM_DISARM_LAND`）。
 - 这是仿真安全兜底，真机必须重新设计。
 
 ### 3.5 为什么小车从自制模型换成官方 TurtleBot3
@@ -82,7 +84,7 @@ docs/                                   本套交接文档
 
 ### 3.6 为什么启动平滑分成四块
 
-早期启动抖动来源不止一个：位置目标阶跃、KF 初值协方差过大、加速度无硬限幅、偏航用噪声速度 atan2。四块分别对应：1 s smoothstep、冷启动方差改小、`kMaxAcc=0.30`、偏航 1 s 门控。单改一个不够。
+早期启动抖动来源不止一个：位置目标阶跃、KF 初值协方差过大、加速度无硬限幅、偏航用噪声速度 atan2。四块分别对应：1 s smoothstep、冷启动方差改小、`vision.max_acc=0.30`、偏航 1 s 门控。单改一个不够。
 
 ## 4. 已知问题与风险
 
@@ -91,11 +93,11 @@ docs/                                   本套交接文档
 3. **落点偏移来源**：转 LAND 后无人机不再水平跟踪，小车继续运动；当前 `stop_on_land=False`。若要减小高速落点偏移，可考虑：LAND 时让小车减速/停车（但用户希望继续运动）、更低交接高度（0.15 m 已验证更差）、在 LAND 前做速度预测补偿、或自定义末段下降代替 PX4 LAND。
 4. **初始捕获偶发短丢**：10 次中 5 次在捕获后约 1 s 触发重捕 reset 后恢复；可考虑捕获连续确认（类似重捕 3 帧）减少该现象。
 5. **低空最终几厘米**：低于约 0.07–0.1 m 可能看不到任何完整 marker；依赖 PX4 LAND 和触地检测。
-6. **主动上锁兜底面向仿真**：真机不能仅凭“3.5 s + 近距视觉”上锁，需要高度、推力、`land_detected`、视觉置信度共同判断。
+6. **主动上锁兜底面向仿真**：当前 `param2=0` 非强制，PX4 未判定落地时视觉兜底不生效（见 3.4 节）；真机不能仅凭“3.5 s + 近距视觉”上锁，需要高度、推力、`land_detected`、视觉置信度共同判断。
 7. **参数硬编码**：板布局、相机内参、外参、圆心、半径等分散在 detector/launch/world/tools；改一处要同步多处。
-8. **launch 的 RViz/rqt 无条件启动**：`rviz:=false` 未生效；无界面需 `DISPLAY=`。
+8. **launch 的 `rqt_console` 无条件启动**：RViz 已支持 `rviz:=false` 关闭；无界面需 `DISPLAY=`（`rqt_console` 会启动失败退出，不影响主节点）。
 9. **分析脚本部分早期版本在 `/tmp`**：`/tmp` 可能被清理；`tools/analysis/` 已保存当前主要脚本（cdr、analyze_yaw3、analyze_startup、yaw_pose_check、repeat_yawpose_runs、summarize_repeat、loss_driver、read_bag、check_bag_times）。早期 KF 调参/回放脚本（`kf_compare.py`、`kf_tune.py`、`time_align_check.py`）已不在 `/tmp`，方法记录在 analysis.md，需要时可重写。
-10. **`mini_circle.rviz` 有未提交改动**：与核心功能无关，提交时注意不要误带；未跟踪目录 `analysis/`、`backup_20261217_ekf_fix/`、`backup_20261224_multiscale_pre/`、`tools/practice/` 也保持未提交。
+10. **历史备份目录已清理**：早期未跟踪目录 `analysis/`、`backup_*`、`tools/practice/` 已不存在；`mini_circle.rviz` 已纳入版本管理并随仓库提交。
 
 ## 5. 如果继续做，建议的优先级
 
@@ -119,7 +121,7 @@ docs/                                   本套交接文档
 - 初始捕获连续确认（减少刚捕获 1 s 内重捕）。
 - 高速目标：统一延迟补偿/预测（位置/速度/加速度一致），LAND 交接策略，丢失时外推或平台减速。
 - 参数外置到 YAML/launch，减少硬编码。
-- 修复 launch `rviz:=false`/`rqt_console` 开关；减负可选裁剪小车未用传感器。
+- 给 launch 的 `rqt_console` 加启动开关（RViz 已有 `rviz:=false`）；减负可选裁剪小车未用传感器。
 - 多尺度板进一步优化低空覆盖（但注意板面空间和检测复杂度）。
 - 更丰富的可视化/日志（误差、阶段、KF 协方差、检测数量）。
 

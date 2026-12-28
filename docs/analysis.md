@@ -7,7 +7,7 @@
 `tools/record.sh` 录制：
 
 - `/aruco/pose`：检测器输出的板中心位姿（`camera_down_link`）
-- `/fmu/out/vehicle_odometry`、`/fmu/out/vehicle_status`、`/fmu/out/vehicle_land_detected`
+- `/fmu/out/vehicle_odometry`、`/fmu/out/vehicle_status`
 - `/fmu/in/trajectory_setpoint`、`/fmu/in/offboard_control_mode`
 - `/fmu/out/vehicle_attitude`、`/fmu/out/vehicle_local_position`（若存在）
 - `/tf`、`/tf_static`

@@ -189,27 +189,32 @@ tmux send-keys -t sim:win2 'bash ~/px4_ws/tools/record.sh' C-m
 tmux send-keys -t sim:win3 'DISPLAY= ros2 launch px4_try mini_circle.launch.py takeoff_height:=4.0' C-m
 ```
 
-也可以 `tmux attach -t sim` 后在三个窗口里手动输入。`DISPLAY=` 用来避免无界面环境下 RViz / rqt_console 弹窗（当前 launch 中这两个节点是无条件启动的）。
+也可以 `tmux attach -t sim` 后在三个窗口里手动输入。`DISPLAY=` 用来避免无界面环境下 `rqt_console` 弹窗/报错；RViz 可由 `rviz:=false` 关闭，`rqt_console` 目前仍无条件启动。
 
 ### 5.3 预期日志顺序
 
 正常一次完整任务（约 45–80 秒，取决于搜索和下降）：
 
 ```text
-[MISSION] 开始搜索标记
-[MISSION] 捕获标记,开始对准
-[MISSION] 跟踪稳定,开始下降并保持跟踪
-[MISSION] 到达可见高度,保持低空跟踪
-[MISSION] 低空跟踪稳定,开始末段下降
-[MISSION] 到达末段高度,转 PX4 LAND
+==>请求流
+==>请求切 offboard
+==>切 offboard 成功,解锁
+==>解锁成功,开始爬升
+==>已爬升至指定高度,开始任务
+   [MISSION] 捕获标记,开始对准
+   [MISSION] 跟踪稳定,开始下降并保持跟踪
+   [MISSION] 到达可见高度,保持低空跟踪
+   [MISSION] 低空跟踪稳定,开始末段下降
+   [MISSION] 到达末段高度,转 PX4 LAND
+发送降落指令
+==>已落地并上锁
 落点校验: 转 PX4 LAND 时水平误差 x.x cm, 最后目标(...)
-[LAND] 发送降落指令
-[LAND] 近距视觉确认后 3.5s 未收到 landed,主动上锁兜底
-[FLIGHT] 已落地并上锁
-[MISSION] 任务结束
+任务结束
 ```
 
-如果中途丢目标，还会看到 `丢失,暂停下降等待重捕`、`重捕超时,爬升到安全高度继续搜索`、`重新捕获标记,重置滤波器并平滑接入` 等日志。详见 [architecture.md](architecture.md)。
+正常落地靠 PX4 land detector + `COM_DISARM_LAND` 自动上锁；若触发了近距视觉 disarm 请求，会先看到 WARN `近距视觉确认后超时未自动上锁,主动发送上锁兜底`（当前 `param2=0` 非强制，仅在 PX4 接受时生效，详见 architecture.md 第 10 节）。
+
+如果中途丢目标，还会看到 `追踪中丢失,保持高度等待重捕` / `下降中丢失,暂停下降等待重捕`、`重捕超时,爬升到安全高度继续搜索`、`重新捕获标记,重置滤波器并平滑接入` 等日志。详见 [architecture.md](architecture.md)。
 
 ### 5.4 结束
 

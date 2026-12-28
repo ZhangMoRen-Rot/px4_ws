@@ -98,6 +98,12 @@ MiniCircleNode::MiniCircleNode() : Node("mini_circle")
     cfg.search_timeout = this->get_parameter("search_timeout").as_double();
     declare_parameter("search_climb_timeout", cfg.search_climb_timeout);
     cfg.search_climb_timeout = this->get_parameter("search_climb_timeout").as_double();
+    declare_parameter("retry_height", cfg.retry_height);
+    cfg.retry_height = this->get_parameter("retry_height").as_double();
+    declare_parameter("max_retries", cfg.max_retries);
+    cfg.max_retries = static_cast<int>(this->get_parameter("max_retries").as_int());
+    declare_parameter("research_timeout", cfg.research_timeout);
+    cfg.research_timeout = this->get_parameter("research_timeout").as_double();
     declare_parameter("arrive_dist", cfg.arrive_dist);
     cfg.arrive_dist = this->get_parameter("arrive_dist").as_double();
     declare_parameter("align_hold_time", cfg.align_hold_time);

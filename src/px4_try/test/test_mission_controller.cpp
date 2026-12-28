@@ -1188,6 +1188,61 @@ TEST(MissionController, PauseMidwayStateSwitchDoesNotPushTimerIntoFuture)
     ASSERT_GE(in.now_sec - c.state_enter_time(), 0.0);
 }
 
+TEST(MissionController, ResetVisionStreamRestartsAlignment)
+{
+    auto cfg = test_config();
+    cfg.align_hold_time = 1.0;
+    MissionController c(cfg);
+    ControllerInput in = base_input();
+    drive_to_track(c, in);
+
+    in.now_sec = 2.7;
+    push_sample(in);
+    c.tick(in);  // 开始对准
+    in.now_sec = 3.2;
+    push_sample(in);
+    c.tick(in);  // 0.5s < align_hold_time，仍在 TRACK
+    ASSERT_EQ(c.state(), State::TRACK);
+
+    c.reset_vision_stream();
+    in.now_sec = 3.3;
+    push_sample(in);
+    c.tick(in);
+    in.now_sec = 3.9;
+    push_sample(in);
+    c.tick(in);  // 距重置后重新对准仅 0.6s；若旧 align_start 未清会被判成 1.2s 而提前下降
+    ASSERT_EQ(c.state(), State::TRACK);
+    in.now_sec = 4.4;
+    push_sample(in);
+    c.tick(in);
+    ASSERT_EQ(c.state(), State::DESCEND);
+}
+
+TEST(MissionController, ResetVisionStreamForgetsCloseDistanceMemory)
+{
+    MissionController c(test_config());
+    ControllerInput in = base_input();
+    drive_to_final(c, in);
+
+    // 末段先看到一次近距离样本（< close_land_dist），随后视觉流被重置。
+    in.now_sec += 0.05;
+    push_sample(in, 0.25);
+    c.tick(in);
+    c.reset_vision_stream();
+    in.observations.clear();
+
+    // 丢视觉后应爬升重捕，而不是凭重置前的近距离记忆"就近转 LAND"。
+    for(int i = 0; i < 20 && c.recovery() == Recovery::INACTIVE; ++i)
+    {
+        in.now_sec += 0.1;
+        push_no_sample(in);
+        c.tick(in);
+    }
+    ASSERT_EQ(c.state(), State::FINAL_DESCENT);
+    ASSERT_EQ(c.recovery(), Recovery::CLIMBING);
+    ASSERT_GE(c.target_altitude(), 2.0 - 1e-9);
+}
+
 TEST(MissionController, ClockJumpBackwardResetsTimeBase)
 {
     auto cfg = test_config();

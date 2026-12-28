@@ -22,7 +22,7 @@
 | `vision.predict_time` | `0.0` | 位置预测时间（s）；已实验 0.15 效果变差并回退 |
 | `vision.max_vel` | `0.5` | 输出速度硬限幅（m/s），不回写 KF |
 | `vision.max_acc` | `0.30` | 输出加速度硬限幅（m/s²），防止启动/异常前馈尖峰 |
-| `kMaxStep`（编译期常量） | `0.35` | 相对当前 odom 的最大位置目标步长（m），安全护栏不参数化 |
+| `VisionServo::kMaxStep`（编译期常量） | `0.35` | 相对当前 odom 的最大位置目标步长（m），安全护栏不参数化 |
 
 其余内部常数：
 
@@ -33,46 +33,52 @@
 - 相位超前：`omega = min(acc/speed, 2.0)`，旋转角 `phi = copysign(omega*acc_phase_lead, cross)`，限幅 ±0.7 rad；条件 `speed>0.03 && acc>0.005 && |cross|>0.3*speed*acc`。
 - 位置输出默认使用 KF 滤波位置 `fx_/fy_` + 速度外推 + `predict_time`；`vision.use_kf_position=false` 时回退原始 `wx_/wy_` 做 A/B。
 
-### 1.2 任务与降落（`mission_state_machine.hpp`，launch 可覆盖）
+### 1.2 任务与降落（`mission_controller.hpp` 的 `ControllerConfig`，launch 可覆盖）
 
 | 参数 | 默认值 | 作用 / 备注 |
 |---|---:|---|
 | `takeoff_height` | 3.0（常用 4.0） | 起飞高度；半径 0.5 m 建议 4.0 m |
-| `search_timeout` | 5.0 | 起飞后搜索超时 |
+| `search_timeout` | 5.0 | 起飞后搜索超时（s） |
+| `search_climb_timeout` | 5.0 | 搜索重试爬升到位等待超时（s），超时直接转 LAND |
+| `retry_height` | 0.5 | 每次搜索重试升高高度（m） |
+| `max_retries` | 3 | 搜索重试最大次数 |
+| `research_timeout` | 1.0 | 到达重试高度后重新搜索超时（s） |
 | `arrive_dist` | 0.1 | 对准完成阈值（m） |
 | `align_hold_time` | 2.0 | 连续稳定对准多久后开始下降（s） |
-| `align_timeout` | 20.0 | 进入 TRACKING 后的对准总预算（s），不因短暂达标重置；超时仍未稳定对准则 FAILED 并受控转 PX4 LAND；`<=0` 关闭。真机需确认 PX4 failsafe/落地条件 |
-| `lost_timeout` | 3.0 | 旧 `LOST` 状态超时；当前主路径走 `REACQUIRE` |
+| `align_timeout` | 20.0 | 进入 TRACK 后的对准总预算（s），不因短暂达标或恢复重入重置；超时仍未稳定则转 LAND 报错；`<=0` 关闭 |
 | `descend_rate` | 0.3 | 下降段速度（m/s） |
 | `land_alt` | 1.2 | 低空保持高度（m） |
-| `descent_timeout` | 20.0 | 下降段超时 |
+| `descent_timeout` | 20.0 | 下降段超时（s） |
 | `hold_duration` | 2.0 | 低空保持多久后末段下降（s）；0 表示一直保持 |
+| `hold_timeout` | 20.0 | 低空保持超时（s），仅 `final_descent && hold_duration>0` 时生效 |
 | `final_descent` | `true` | 是否执行末段下降 |
 | `final_descend_rate` | 0.2 | 末段下降速度（m/s） |
 | `touchdown_alt` | 0.20 | 转 PX4 LAND 的高度（m）；0.15 实验更差 |
 | `final_lost_timeout` | 0.5 | 末段盲降容忍时间（s）；1.0 实验更差 |
-| `final_descent_timeout` | 15.0 | 末段下降超时 |
+| `final_descent_timeout` | 15.0 | 末段下降超时（s） |
 | `lost_hold_time` | 0.5 | 短时丢帧冻结时间（s） |
-| `lost_retry_timeout` | 3.0 | 丢失后爬升/安全兜底等待（s） |
+| `lost_retry_timeout` | 3.0 | 丢失后进入爬升/安全兜底的等待（s）；也是 SAFE_SEARCH 超时 |
+| `reacquire_total_timeout` | 15.0 | 重捕总超时（s），从进入 Recovery 起算 |
+| `reacquire_climb_timeout` | 5.0 | 重捕爬升到安全高度的超时（s） |
 | `close_land_dist` | 0.4 | 末段最后视觉距离小于此值才允许就近转 LAND（m） |
-| `reacquire_confirm_frames` | 3 | 重捕连续确认帧数 |
+| `reacquire_confirm_frames` | 3 | 重捕连续确认帧数（相邻帧间隔 ≤0.2 s） |
 | `retry_alt` | 2.0 | 重捕安全高度（m） |
 | `marker_stale_timeout` | 0.5 | `/aruco/pose` 超时判定（s） |
 | `odom_stale_timeout` | 0.5 | 里程计断流判定（s） |
 | `odom_lost_land_timeout` | 3.0 | 里程计断流后强制降落时间（s） |
 
-launch 参数透传见 `src/px4_try/launch/mini_circle.launch.py`；`search_timeout`、`align_timeout`、`lost_timeout` 当前 launch 未暴露，只能改节点默认或代码。
+launch 参数透传见 `src/px4_try/launch/mini_circle.launch.py`，上表任务参数均已通过 launch 参数与节点 declare 暴露（默认值与 `ControllerConfig` 一致）；旧的 `lost_timeout` 属于遗留对照状态机，当前主控制器不使用。
 
-### 1.3 节点内部常数
+### 1.3 控制器内部常数
 
 | 位置 | 值 | 作用 |
 |---|---:|---|
-| `mini_circle_node.cpp` 偏航板姿态低通 | tau=0.12 s | `target_yaw_` 追踪 `board_yaw_ned_`，最大 1.0 rad/s |
+| `mission_controller.cpp` 偏航板姿态低通 | tau=0.12 s | `target_yaw_` 追踪 `board_yaw_ned_`，最大 1.0 rad/s |
 | 偏航角速度低通 | tau=0.20 s | `target_yawspeed_` 追踪 `board_yaw_rate_` |
 | 板角速度差分低通 | tau=0.25 s，限幅 ±1.5 rad/s | 由连续图像时间戳差分 |
 | 板姿态可信门限 | normal z > 0.85 | 平面姿态歧义保护 |
 | 启动/重捕平滑 | 1.0 s smoothstep | 位置/前馈/偏航门控 |
-| 偏航/前馈启用延迟 | `el > 1.0 s` | 等 KF 速度稳定 |
+| 偏航/前馈启用延迟 | `servo_start` 后 `el_ramp > 1.0 s` | 等 KF 速度稳定 |
 | LAND 主动上锁 | 3.5 s + 近距视觉记录 + 高度门控（`alt <= touchdown_alt + 0.25`） | 见 architecture.md 第 10 节 |
 | `move_pad.py` | `speed=0.15, radius=0.50, omega=0.30` | 小车圆周运动 |
 
@@ -116,11 +122,11 @@ launch 参数透传见 `src/px4_try/launch/mini_circle.launch.py`；`search_time
 
 ### 3.2 加速度相位超前
 
-- 未加时：setpoint 加速度方向误差约 31°，延迟约 0.92 s；加 `kAccPhaseLead=0.6` 后方向误差约 13°，延迟约 0.42 s。
+- 未加时：setpoint 加速度方向误差约 31°，延迟约 0.92 s；加 `vision.acc_phase_lead=0.6` 后方向误差约 13°，延迟约 0.42 s。
 - 效果：径向偏外从约 3.7 cm 降到约 2.5 cm；但切向滞后从约 2.1 cm 增到约 3.4 cm，总误差基本持平（中位 4.53 → 4.65 cm）。
 - 结论：相位超前修正径向偏外，但把误差转移到切向；不要只看总误差，要分径向/切向看。
 
-### 3.3 位置预测 `kPredictTime`
+### 3.3 位置预测 `vision.predict_time`
 
 - 实验设为 0.15 s：切向滞后从 3.4 cm 降到 2.1 cm，但径向偏外从 2.3 cm 增到 4.4 cm，总误差中位 4.65 → 5.06 cm，P95 7.80 → 8.17 cm。
 - 原因：只提前位置，不同时对齐速度/加速度前馈，等于改变了相对相位。
@@ -160,8 +166,8 @@ launch 参数透传见 `src/px4_try/launch/mini_circle.launch.py`；`search_time
 
 ### 3.8 丢失策略（方案 A）
 
-- 中时丢帧（DESC 暂停 detector 1.5 s）：冻结下降、重捕确认 3 帧、`reset_filter`、1 s 平滑接入，后续正常下降并上锁，落点误差 1.8 cm。
-- 长时丢帧（HOLD 暂停 detector 4.5 s）：3 s 后触发 `climb_to_safe` 升到 2.0 m；恢复检测后连续 3 帧确认重捕，重置 KF 平滑接入，后续重新下降、末段、LAND 并上锁，落点误差 2.4 cm。
+- 中时丢帧（DESC 暂停 detector 1.5 s）：冻结下降、重捕确认 3 帧、`filter_reset`（节点清队列）、1 s 平滑接入，后续正常下降并上锁，落点误差 1.8 cm。
+- 长时丢帧（HOLD 暂停 detector 4.5 s）：3 s 后触发 `Recovery::CLIMBING` 升到 2.0 m；恢复检测后连续 3 帧确认重捕，重置 KF 平滑接入，后续重新下降、末段、LAND 并上锁，落点误差 2.4 cm。
 - 测试脚本 `tools/analysis/loss_driver.py` 通过 `/rosout` 匹配“到达可见高度”后 `pkill -STOP aruco_detector`，等待 `PAUSE` 秒后 `-CONT`。
 
 ### 3.9 小车/LAND 阶段

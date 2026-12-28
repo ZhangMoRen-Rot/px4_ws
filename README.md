@@ -24,7 +24,7 @@
 - 分段下降：高空跟踪 → 低空保持 → 末段下降 → PX4 LAND
 - 短时丢帧冻结、中长时丢帧重捕、爬升搜索和失败安全降落
 - 启动平滑过渡，避免刚捕获目标时位置、速度和偏航跳变
-- 转 PX4 LAND 后近距视觉确认 + 超时主动上锁兜底
+- 转 PX4 LAND 后以 PX4 自动上锁为主（land detector + `COM_DISARM_LAND`）；代码保留近距视觉 disarm 请求兜底意图，但当前 `param2=0` 非强制，PX4 未判定落地时不生效
 
 ## 系统架构
 
@@ -73,9 +73,9 @@ px4_ws/
 │   └── px4_try/
 │       ├── src/aruco_detector.cpp # 多尺度 ArUco / fractal 检测与 PnP
 │       ├── src/vision_servo.cpp   # CA-KF、相位超前、位置/速度/加速度输出
-│       ├── src/mission_state_machine.cpp
-│       ├── src/mini_circle_node.cpp
-│       ├── src/flight_state_machine.cpp
+│       ├── src/mission_controller.cpp  # 单一状态机 + 正交 Recovery + SafetyPolicy 调用
+│       ├── src/safety_policy.cpp       # 断流守卫与 LAND 视觉兜底策略
+│       ├── src/mini_circle_node.cpp    # ROS 适配层：订阅/发布、TF、参数映射
 │       ├── launch/mini_circle.launch.py
 │       └── third_party/aruco2/    # vendored aruco2（Apache-2.0）
 ├── worlds/
@@ -165,7 +165,7 @@ DISPLAY= ros2 launch px4_try mini_circle.launch.py takeoff_height:=4.0
 
 说明：
 
-- `DISPLAY=` 用于无界面环境下避免 RViz / rqt_console 弹窗；当前 launch 中 RViz 和 rqt_console 节点是无条件启动的。
+- `DISPLAY=` 用于无界面环境下避免 rqt_console 弹窗/报错；launch 中 RViz 由 `rviz:=false` 控制是否启动，`rqt_console` 目前仍无条件启动（`DISPLAY=` 下它会启动失败退出，不影响主节点）。
 - `takeoff_height:=4.0` 适合半径 0.5 m 的目标，保证 3.5–4.0 m 高度下停机坪完整在视场内。
 - `move_pad.py` 退出时会发送零速度让小车停下。
 - `move_pad.py` 默认 `stop_on_land=False`，即无人机转入 PX4 LAND 后小车继续运动；需要时可加参数开启停车：
@@ -228,39 +228,53 @@ assets/aruco_pad/materials/textures/aruco_marker_hybrid.png
 
 ### 视觉伺服与 KF
 
-定义在 `src/px4_try/include/px4_try/vision_servo.hpp`：
+定义在 `src/px4_try/include/px4_try/vision_servo.hpp` 的 `VisionServoParams`，通过 ROS 参数 `vision.*`（默认 YAML `src/px4_try/config/servo_params.yaml`）或 launch 参数 `servo_params_file` 覆盖：
 
 | 参数 | 当前值 | 说明 |
 |---|---:|---|
-| `kKfQJerk` | 0.01 | 连续白 jerk 过程噪声 |
-| `kKfRStd` | 0.02 | 位置测量噪声标准差（m） |
-| `kKfGate` | 9.21 | 2 自由度卡方 99% 新息门限 |
-| `kKfRecover` | 3 | 连续拒绝多少次后重初始化 |
-| `kKfInitVelP` | 0.02 | 冷启动速度方差 |
-| `kKfInitAccP` | 0.0025 | 冷启动加速度方差 |
-| `kAccPhaseLead` | 0.6 | 加速度相位超前时间（s），0 关闭 |
-| `kPredictTime` | 0.0 | 位置预测时间（s） |
-| `kMaxVel` | 0.5 | 输出速度硬限幅（m/s） |
-| `kMaxAcc` | 0.30 | 输出加速度硬限幅（m/s²） |
-| `kMaxStep` | 0.35 | 相对当前里程计的最大位置步长（m） |
+| `vision.use_kalman` | `true` | 使用 6 状态 CA-KF；`false` 回退原始视觉位置（无速度/加速度前馈） |
+| `vision.use_kf_position` | `true` | 位置目标使用 KF 滤波位置；`false` 回退原始视觉位置做 A/B |
+| `vision.kf_q_jerk` | 0.01 | 连续白 jerk 过程噪声 |
+| `vision.kf_r_std` | 0.02 | 位置测量噪声标准差（m） |
+| `vision.kf_gate` | 9.21 | 2 自由度卡方 99% 新息门限 |
+| `vision.kf_recover` | 3 | 连续拒绝多少次后重初始化 |
+| `vision.kf_init_vel_p` | 0.02 | 冷启动速度方差 |
+| `vision.kf_init_acc_p` | 0.0025 | 冷启动加速度方差 |
+| `vision.acc_phase_lead` | 0.6 | 加速度相位超前时间（s），0 关闭 |
+| `vision.predict_time` | 0.0 | 位置预测时间（s） |
+| `vision.max_vel` | 0.5 | 输出速度硬限幅（m/s） |
+| `vision.max_acc` | 0.30 | 输出加速度硬限幅（m/s²） |
+| `VisionServo::kMaxStep`（编译期常量） | 0.35 | 相对当前里程计的最大位置步长（m） |
 
 ### 任务与降落参数
 
-定义在 `src/px4_try/include/px4_try/mission_state_machine.hpp`，并可通过 `mini_circle.launch.py` 覆盖：
+定义在 `src/px4_try/include/px4_try/mission_controller.hpp` 的 `ControllerConfig`（节点 declare 同名参数），并全部可通过 `mini_circle.launch.py` 覆盖；完整说明见 `docs/tuning.md` 1.2 节：
 
 | 参数 | 默认值 | 说明 |
 |---|---:|---|
 | `takeoff_height` | 3.0（常用 4.0） | 起飞高度（m） |
+| `search_timeout` | 5.0 | 搜索超时（s） |
+| `search_climb_timeout` | 5.0 | 搜索重试爬升到位等待超时（s），超时直接 LAND |
+| `retry_height` | 0.5 | 每次搜索重试升高高度（m） |
+| `max_retries` | 3 | 搜索重试最大次数 |
+| `research_timeout` | 1.0 | 到达重试高度后重新搜索超时（s） |
 | `arrive_dist` | 0.1 | 对准完成阈值（m） |
 | `align_hold_time` | 2.0 | 连续对准多久后下降（s） |
+| `align_timeout` | 20.0 | 对准总超时（s），超时转 LAND 报错 |
 | `descend_rate` | 0.3 | 下降段速度（m/s） |
 | `land_alt` | 1.2 | 低空保持高度（m） |
+| `descent_timeout` | 20.0 | 下降段超时（s） |
 | `hold_duration` | 2.0 | 低空保持多久后末段下降（s） |
+| `hold_timeout` | 20.0 | 低空保持超时（s） |
+| `final_descent` | `true` | 是否执行末段下降 |
 | `final_descend_rate` | 0.2 | 末段下降速度（m/s） |
 | `touchdown_alt` | 0.20 | 转 PX4 LAND 的高度（m） |
 | `final_lost_timeout` | 0.5 | 末段盲降容忍时间（s） |
+| `final_descent_timeout` | 15.0 | 末段下降超时（s） |
 | `lost_hold_time` | 0.5 | 短时丢帧冻结等待时间（s） |
 | `lost_retry_timeout` | 3.0 | 丢失后爬升/安全兜底时间（s） |
+| `reacquire_total_timeout` | 15.0 | 重捕总超时（s） |
+| `reacquire_climb_timeout` | 5.0 | 重捕爬升超时（s） |
 | `close_land_dist` | 0.4 | 允许就近转 LAND 的最后视觉距离（m） |
 | `reacquire_confirm_frames` | 3 | 重捕连续确认帧数 |
 | `retry_alt` | 2.0 | 重捕爬升安全高度（m） |
@@ -344,8 +358,8 @@ python3 tools/analysis/repeat_yawpose_runs.py 5 10
 3. **高速下落点余量会下降**。`0.20 m/s` 时落点偏移已约 12–13 cm，接近板半宽 25 cm 的一半。
 4. **相机内参为仿真理论值**（`fx=502.869, cx=320.5, cy=240.5`），换实物相机必须重新标定。
 5. **板布局与相机外参存在硬编码**，修改停机坪或相机安装位置时需要同步更新检测器、launch 和世界模型。
-6. **launch 中 RViz 与 rqt_console 目前无条件启动**，无界面运行需要设置 `DISPLAY=`；`rviz:=false` 参数当前未真正生效。
-7. **主动上锁兜底面向仿真**：当前通过近距视觉确认和定时上锁保证仿真流程结束，真机迁移前需要结合高度、`vehicle_land_detected`、推力等条件重新设计安全策略。
+6. **launch 中 `rqt_console` 目前仍无条件启动**，无界面运行需要设置 `DISPLAY=`（它会启动失败退出，不影响主节点）；RViz 已支持 `rviz:=false` 关闭。
+7. **主动上锁兜底面向仿真**：正常落地依赖 PX4 land detector + `COM_DISARM_LAND` 自动上锁；代码保留近距视觉 disarm 请求兜底意图，但 `send_arm(false)` 的 `param2=0` 非强制，PX4 未判定 landed/maybe_landed 时不生效（详见 docs/architecture.md 第 10 节）。历史 10/10 结果是实验记录，真机迁移前需要结合高度、`vehicle_land_detected`、推力等条件重新设计安全策略。
 8. **初始捕获偶发短暂丢失**：重复测试中有部分运行在刚捕获后约 1 秒出现短时丢失并触发重捕，但都能自动恢复并完成降落。
 
 ## 后续方向

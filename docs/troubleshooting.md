@@ -53,7 +53,7 @@ ls /opt/ros/foxy/share/turtlebot3_gazebo/models/turtlebot3_waffle
 已排查过的原因：
 
 - 官方 TurtleBot3 自带 1920×1080@30Hz 的 `always_on` 相机，逐像素噪声 + `libgazebo_ros_camera.so` 很吃 CPU/核显；实验只用无人机下视相机，小车相机/雷达/IMU 实际没用。
-- launch 里 RViz2 和 rqt_console 无条件启动；`rviz:=false` 当前没有真正生效（`rviz_arg` 声明了但 Node 没有加 `condition`）。
+- launch 里 `rqt_console` 仍无条件启动；RViz 节点已加 `condition=IfCondition(use_rviz)`，可用 `rviz:=false` 关闭。
 - 同时开 `gzclient`（GUI）和 RViz/rqt 容易卡；无界面验证请用 `--headless` + `DISPLAY=`。
 - 内存 15GB / swap 2GB，长时间多进程可能吃紧。
 
@@ -65,7 +65,7 @@ ls /opt/ros/foxy/share/turtlebot3_gazebo/models/turtlebot3_waffle
 
 ### 1.5 `DISPLAY=` 仍然出现 RViz/rqt 或报错
 
-`DISPLAY=` 只是让没有 X 环境的 GUI 程序启动失败退出，不影响主节点。若想彻底不启动，需要给 launch 的 RViz/rqt Node 加 `condition=IfCondition(use_rviz)` 等（当前未改）。
+`DISPLAY=` 只是让没有 X 环境的 GUI 程序启动失败退出，不影响主节点。RViz 节点目前可由 `rviz:=false` 关闭；`rqt_console` 仍无条件启动，若想彻底不启动需给它加启动开关（当前未改）。
 
 ## 2. 小车模型与运动
 
@@ -94,7 +94,7 @@ Foxy 的 `libgazebo_ros_diff_drive.so` 没有 `cmd_vel_timeout`：发布者停�
 python3 ~/px4_ws/tools/move_pad.py --ros-args -p stop_on_land:=true
 ```
 
-注意：停小车并不能保证 PX4 自动触发 `land_detected`；仿真中上锁依赖节点 LAND 状态的近距视觉确认 + 3.5 s 主动 disarm 兜底。详见 architecture.md。
+注意：停小车并不能保证 PX4 自动触发 `land_detected`；正常上锁靠 PX4 `COM_DISARM_LAND` 自动上锁。节点虽保留近距视觉请求 disarm 的兜底意图，但 `param2=0` 非强制，PX4 未判定 landed/maybe_landed 时不生效（详见 3.4 节与 architecture.md 第 10 节）。
 
 ### 2.4 改半径后小车瞬移/轨迹不对
 
@@ -114,21 +114,21 @@ python3 ~/px4_ws/tools/move_pad.py --ros-args -p stop_on_land:=true
 
 ### 3.2 刚捕获目标时抖动/跳变
 
-历史根因：位置 setpoint 从起点跳到板（约 31 cm）、KF 冷启动速度/加速度方差过大、加速度无硬限幅、偏航用早期噪声速度 atan2。当前已通过 1 s smoothstep、KF 初值方差改小、`kMaxAcc=0.30`、偏航 1 s 门控解决。若又出现：
+历史根因：位置 setpoint 从起点跳到板（约 31 cm）、KF 冷启动速度/加速度方差过大、加速度无硬限幅、偏航用早期噪声速度 atan2。当前已通过 1 s smoothstep、KF 初值方差改小、`vision.max_acc=0.30`、偏航 1 s 门控解决。若又出现：
 
 - 看 `analyze_startup.py` 的 0–1s 速度/加速度/偏航范围；
-- 确认 `kKfInitVelP/kKfInitAccP` 没被改回大值；
-- 确认重捕 `reset_filter` 分支仍会触发 1 s 平滑；
+- 确认 `vision.kf_init_vel_p` / `vision.kf_init_acc_p` 没被改回大值；
+- 确认重捕 `finish_recovery()` 置 `servo_started_=false` 且输出 `filter_reset=true`，下一拍重新走 1 s 平滑；
 - 检查是否有连续 KF 拒绝/重初始化。
 
 ### 3.3 下降中/低空丢失目标
 
-当前策略（方案 A）：
+当前策略：
 
 - 短时 ≤0.5 s：冻结水平目标、暂停下降，保持高度。
-- 中长时 >0.5 s：进入 `REACQUIRE`，保持高度等待；3 s 仍无目标则爬升到 `retry_alt=2.0 m` 继续搜索；再失败转安全降落。
-- 末段 `FINAL_DESCENT` 丢视觉：0.5 s 内冻结；超过 0.5 s，若最后视觉距离 < `close_land_dist=0.4 m` 允许就近转 LAND，否则爬升重捕。
-- 重捕需连续 3 帧确认，成功后重置 KF 并 1 s 平滑接入。
+- 中长时 >0.5 s：进入正交子状态 `Recovery::HOLD_WAIT`，保持高度等待；3 s 仍无目标则转 `Recovery::CLIMBING` 爬升到 `retry_alt=2.0 m`，到位后 `Recovery::SAFE_SEARCH` 继续搜索；再超时转安全降落。
+- 末段 `FINAL_DESCENT` 丢视觉：0.5 s 内冻结；超过 0.5 s，若已贴近板面高度或最后 3D 距离 < `close_land_dist=0.4 m` 允许就近转 LAND，否则进入 `Recovery::CLIMBING` 爬升重捕。
+- 重捕需连续 3 帧确认（相邻帧间隔 ≤0.2 s），成功后重置 KF 并 1 s 平滑接入，且不重置 `align_timeout` 对准总预算。
 
 如果测试时想复现丢失，可用 `tools/analysis/loss_driver.py PAUSE秒数`，它订阅 `/rosout`，看到“到达可见高度”后 `pkill -STOP aruco_detector`，等待后 `-CONT`。不要用 `tmux capture-pane` 匹配中文日志，容易匹配失败导致暂停发生在任务结束后（曾踩过）。
 
@@ -140,11 +140,11 @@ python3 ~/px4_ws/tools/move_pad.py --ros-args -p stop_on_land:=true
 
 当前解决：
 
-- 节点记录任务阶段近距视觉时间 `land_close_time_`；
-- 进入 LAND 后 3.5 s 且距近距视觉 >2 s 仍 armed → 主动 `send_arm(false)`；
-- 同时保留 `vehicle_land_detected.landed` 正常兜底。
+- 正常依靠 PX4 land detector + `COM_DISARM_LAND` 自动上锁；`LAND` 等待 `!armed` 后转 `DONE`。
+- 控制器保留近距视觉兜底意图（`SafetyPolicy::allow_land_close_fallback`）：任务阶段记录 `land_close_sec_`，进入 LAND 超过 3.5 s、近距视觉超过 2 s 且 `alt <= touchdown_alt+0.25` 时请求 disarm。
+- 注意：当前 `send_arm(false)` 的 `param2=0`（非强制上锁），PX4 仅在自身判定 landed/maybe_landed 时接受该命令，因此该兜底在 PX4 未判定落地时实际不生效；正常落地靠 PX4 自动上锁。将来若改 `param2=21196` 强制上锁，必须先加 `odom_stale_sec==0` 门控并补单测。
 
-若仍不上锁，检查 `/rosout` 是否出现“近距视觉确认后 3.5s 未收到 landed,主动上锁兜底”；确认 `close_land_dist` 和末段 `/aruco/pose` 距离是否满足。真机上不要直接依赖这个兜底，必须结合高度/推力/land_detected 重新设计。
+若仍不上锁，优先检查 `/fmu/out/vehicle_land_detected`、PX4 EKF 速度/位置与 `COM_DISARM_LAND` 设置，不要依赖视觉兜底。真机上更不能照搬这套仿真补丁。
 
 ### 3.5 `report_landing_error` 显示 62.9 cm 之类的大误差
 

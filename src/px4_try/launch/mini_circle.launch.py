@@ -35,6 +35,36 @@ def generate_launch_description():
         description="飞行高度"
     )
     altitude = LaunchConfiguration('takeoff_height')
+    search_timeout_arg = DeclareLaunchArgument(
+        "search_timeout",
+        default_value='5.0',
+        description="搜索超时时间(s),超时后升高重试"
+    )
+    search_timeout = LaunchConfiguration('search_timeout')
+    search_climb_timeout_arg = DeclareLaunchArgument(
+        "search_climb_timeout",
+        default_value='5.0',
+        description="重试爬升等待超时(s),超时直接降落"
+    )
+    search_climb_timeout = LaunchConfiguration('search_climb_timeout')
+    retry_height_arg = DeclareLaunchArgument(
+        "retry_height",
+        default_value='0.5',
+        description="每次搜索重试升高高度(m)"
+    )
+    retry_height = LaunchConfiguration('retry_height')
+    max_retries_arg = DeclareLaunchArgument(
+        "max_retries",
+        default_value='3',
+        description="搜索重试最大次数"
+    )
+    max_retries = LaunchConfiguration('max_retries')
+    research_timeout_arg = DeclareLaunchArgument(
+        "research_timeout",
+        default_value='1.0',
+        description="到达重试高度后重新搜索的超时时间(s)"
+    )
+    research_timeout = LaunchConfiguration('research_timeout')
     arrive_dist_arg = DeclareLaunchArgument(
         "arrive_dist",
         default_value='0.1',
@@ -47,6 +77,12 @@ def generate_launch_description():
         description="连续稳定对准多久后才开始下降(s)"
     )
     align_hold_time = LaunchConfiguration('align_hold_time')
+    align_timeout_arg = DeclareLaunchArgument(
+        "align_timeout",
+        default_value='20.0',
+        description="对准总超时(s),超时仍误差大于阈值则降落"
+    )
+    align_timeout = LaunchConfiguration('align_timeout')
     descend_rate_arg = DeclareLaunchArgument(
         "descend_rate",
         default_value='0.3',
@@ -179,8 +215,14 @@ def generate_launch_description():
         use_sim_time_arg,
         servo_params_file_arg,
         altitude_arg,
+        search_timeout_arg,
+        search_climb_timeout_arg,
+        retry_height_arg,
+        max_retries_arg,
+        research_timeout_arg,
         arrive_dist_arg,
         align_hold_time_arg,
+        align_timeout_arg,
         descend_rate_arg,
         land_alt_arg,
         descent_timeout_arg,
@@ -248,8 +290,14 @@ def generate_launch_description():
             parameters=[servo_params_file, {
                 "use_sim_time": ParameterValue(use_sim_time, value_type=bool),
                 "takeoff_height": ParameterValue(altitude, value_type=float),
+                "search_timeout": ParameterValue(search_timeout, value_type=float),
+                "search_climb_timeout": ParameterValue(search_climb_timeout, value_type=float),
+                "retry_height": ParameterValue(retry_height, value_type=float),
+                "max_retries": ParameterValue(max_retries, value_type=int),
+                "research_timeout": ParameterValue(research_timeout, value_type=float),
                 "arrive_dist": ParameterValue(arrive_dist, value_type=float),
                 "align_hold_time": ParameterValue(align_hold_time, value_type=float),
+                "align_timeout": ParameterValue(align_timeout, value_type=float),
                 "descend_rate": ParameterValue(descend_rate, value_type=float),
                 "land_alt": ParameterValue(land_alt, value_type=float),
                 "descent_timeout": ParameterValue(descent_timeout, value_type=float),

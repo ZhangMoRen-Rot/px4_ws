@@ -52,14 +52,31 @@ MissionController::MissionController(const ControllerConfig& cfg, const VisionSe
 
 void MissionController::reset_vision_stream()
 {
+    // 丢弃全部视觉/KF 派生状态，不改任务状态和任务级超时预算：
+    //   - KF、最新观测、世界坐标/3D 距离记忆、中值窗口；
+    //   - 追踪/对准进度（aligning_ 与 align_start_sec_，align_budget_start_sec_ 保留）；
+    //   - 伺服 smoothstep 起点、目标偏航、板偏航角速度；
+    //   - 近距视觉记忆（LAND 兜底许可）与恢复确认计数。
     servo_.reset();
     has_processed_pose_ = false;
     marker_detected_ = false;
     last_obs_stamp_ = -1.0;
     last_kf_stamp_ = -1.0;
+    last_world_x_ = 0.0;
+    last_world_y_ = 0.0;
+    last_dist_3d_ = 1e9;
+    land_close_sec_ = -1.0;
+    reset_median();
+    aligning_ = false;
+    align_start_sec_ = -1.0;
+    servo_started_ = false;
+    has_target_yaw_ = false;
+    target_yawspeed_ = 0.0;
     board_yaw_valid_ = false;
-    has_board_yaw_prev_ = false;
     board_yaw_rate_ = 0.0;
+    board_yaw_prev_ = 0.0;
+    board_yaw_prev_stamp_ = 0.0;
+    has_board_yaw_prev_ = false;
     last_board_yaw_time_ = -1.0;
     recovery_confirm_ = 0;
     recovery_last_confirm_stamp_ = -1.0;
@@ -217,18 +234,12 @@ double MissionController::update_clock_and_pause_(const ControllerInput& in, Con
         // 时钟/仿真时间大幅回跳：把当前状态的计时基准统一切到现在，
         // 避免旧时间基下 now - enter_time 变成负数导致超时保护失效。
         state_enter_sec_ = now;
-        align_start_sec_ = now;
         if(align_budget_start_sec_ > 0.0) align_budget_start_sec_ = now;
         last_detected_sec_ = now;
         recovery_start_sec_ = now;
         recovery_phase_enter_sec_ = now;
-        if(land_close_sec_ > 0.0) land_close_sec_ = now;
-        servo_started_ = false;  // 视觉/KF 已重置，回跳后首次重接重新走 1s smoothstep
         if(was_paused_) pause_start_sec_ = now;
-        aligning_ = false;
-        recovery_confirm_ = 0;
-        recovery_last_confirm_stamp_ = -1.0;
-        reset_vision_stream();
+        reset_vision_stream();  // 内含清 align/servo/board 偏航/近距记忆/确认计数
         out.event = Event::WARN_CLOCK_JUMP;
         out.log_text = "检测到时间回跳,重置时间基准";
     }
