@@ -1,6 +1,7 @@
 #include <gtest/gtest.h>
 
 #include <cmath>
+#include <limits>
 #include <string>
 
 #include "px4_try/mission_controller.hpp"
@@ -983,6 +984,122 @@ TEST(MissionController, LandVisualFallbackRequiresLowAltitude)
     const auto out = c.tick(in);
     ASSERT_TRUE(out.request_disarm);
     ASSERT_TRUE(out.disarm_visual_fallback);
+}
+
+TEST(MissionController, OffboardRequestTimeoutWhileArmedGoesLand)
+{
+    MissionController c(test_config());
+    ControllerInput in = base_input();
+    c.tick(in);                     // WAIT
+    in.now_sec = 1.1;
+    c.tick(in);                     // STREAM
+    in.now_sec = 2.2;
+    c.tick(in);                     // OFFBOARD_REQ
+    ASSERT_EQ(c.state(), State::OFFBOARD_REQ);
+
+    in.now_sec = 7.3;               // 超过 5s 超时
+    in.armed = true;                // 外部已提前解锁
+    in.offboard = false;
+    const auto out = c.tick(in);
+    ASSERT_EQ(c.state(), State::LAND);
+    ASSERT_TRUE(out.request_land);
+    ASSERT_TRUE(out.log_error);
+    ASSERT_NE(out.log_text.find("切 OFFBOARD 超时"), std::string::npos);
+}
+
+TEST(MissionController, DoneWaitsForDisarmBeforeShutdown)
+{
+    MissionController c(test_config());
+    ControllerInput in = base_input();
+    drive_to_land(c, in, true);
+
+    in.now_sec += 0.1;
+    in.armed = false;
+    auto out = c.tick(in);
+    ASSERT_EQ(c.state(), State::DONE);
+    ASSERT_EQ(out.event, Event::LANDED_AND_DISARMED);
+
+    // 外部重新解锁：DONE 满 2s 也不能关机，只告警等待。
+    in.now_sec += 2.1;
+    in.armed = true;
+    push_no_sample(in);
+    out = c.tick(in);
+    ASSERT_EQ(c.state(), State::DONE);
+    ASSERT_FALSE(out.shutdown_node);
+    ASSERT_EQ(out.event, Event::WARN_DONE_ARMED);
+
+    // 再次上锁后允许退出。
+    in.now_sec += 0.1;
+    in.armed = false;
+    out = c.tick(in);
+    ASSERT_TRUE(out.shutdown_node);
+}
+
+TEST(MissionController, NonFiniteObservationIsIgnored)
+{
+    MissionController c(test_config());
+    ControllerInput in = base_input();
+    drive_to_search(c, in);
+
+    // 世界坐标 NaN 的观测必须被过滤，不能当作捕获标记。
+    in.now_sec += 0.1;
+    in.observations.clear();
+    VisualSample bad_world = sample(in.now_sec);
+    bad_world.world_x = std::numeric_limits<double>::quiet_NaN();
+    in.observations.push_back(bad_world);
+    c.tick(in);
+    ASSERT_EQ(c.state(), State::SEARCH);
+
+    // 偏航角为 Inf 的观测也必须被过滤，且不能让 wrapPi 进入死循环。
+    in.now_sec += 0.1;
+    in.observations.clear();
+    VisualSample bad_yaw = sample(in.now_sec);
+    bad_yaw.yaw_valid = true;
+    bad_yaw.yaw_ned = std::numeric_limits<double>::infinity();
+    in.observations.push_back(bad_yaw);
+    c.tick(in);
+    ASSERT_EQ(c.state(), State::SEARCH);
+
+    // 下一帧正常观测仍能正常捕获。
+    in.now_sec += 0.1;
+    push_sample(in);
+    const auto out = c.tick(in);
+    ASSERT_EQ(out.to_state, State::TRACK);
+    ASSERT_EQ(c.state(), State::TRACK);
+}
+
+TEST(MissionController, PauseMidwayStateSwitchDoesNotPushTimerIntoFuture)
+{
+    MissionController c(test_config());
+    ControllerInput in = base_input();
+    drive_to_search(c, in);
+
+    // 断流先开始（尚未触发强降），暂停起点为 3.0s。
+    in.now_sec = 3.0;
+    in.odom_stale_sec = 0.5;
+    push_no_sample(in);
+    auto out = c.tick(in);
+    ASSERT_EQ(out.event, Event::WARN_ODOM_PAUSE);
+    ASSERT_EQ(c.state(), State::SEARCH);
+
+    // 暂停中途断流超过 3s，G1 强降进入 LAND（state_enter 写在暂停期间 4.0s）。
+    in.now_sec = 4.0;
+    in.odom_stale_sec = 3.5;
+    push_no_sample(in);
+    out = c.tick(in);
+    ASSERT_EQ(c.state(), State::LAND);
+    ASSERT_TRUE(out.request_land);
+    ASSERT_NEAR(c.state_enter_time(), 4.0, 1e-9);
+
+    // 5.0s 恢复：只补偿暂停开始前已有的计时；4.0s 新建的 LAND 起点不能被推到 6.0s。
+    in.now_sec = 5.0;
+    in.odom_stale_sec = 0.0;
+    push_no_sample(in);
+    out = c.tick(in);
+    ASSERT_EQ(out.event, Event::RECOVER_ODOM_PAUSE);
+    ASSERT_EQ(c.state(), State::LAND);
+    ASSERT_NEAR(c.state_enter_time(), 4.0, 1e-9);
+    ASSERT_GE(in.now_sec - c.state_enter_time(), 0.0);
 }
 
 TEST(MissionController, ClockJumpBackwardResetsTimeBase)

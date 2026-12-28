@@ -45,6 +45,23 @@ MiniCircleNode::MiniCircleNode() : Node("mini_circle")
 
     odom_sub_ = create_subscription<VehicleOdometry>(
         "/fmu/out/vehicle_odometry", qos, [this](const VehicleOdometry::SharedPtr msg) {
+            if(msg->pose_frame != VehicleOdometry::POSE_FRAME_NED)
+            {
+                RCLCPP_WARN_THROTTLE(get_logger(), *get_clock(), 1000,
+                                     "里程计 pose_frame=%u 非NED,忽略该帧", msg->pose_frame);
+                return;
+            }
+            bool finite = true;
+            for(int i = 0; i < 3; ++i)
+                finite = finite && std::isfinite(msg->position[i]);
+            for(int i = 0; i < 4; ++i)
+                finite = finite && std::isfinite(msg->q[i]);
+            if(!finite)
+            {
+                RCLCPP_WARN_THROTTLE(get_logger(), *get_clock(), 1000,
+                                     "里程计包含非有限值,忽略该帧");
+                return;
+            }
             odom_ = *msg;
             if(!has_odom_)
             {
@@ -266,6 +283,8 @@ void MiniCircleNode::tick()
             RCLCPP_WARN(get_logger(), "%s", out.log_text.c_str());
         else if(out.event == px4_try::Event::WARN_CLOCK_JUMP)
             RCLCPP_WARN(get_logger(), "%s", out.log_text.c_str());
+        else if(out.event == px4_try::Event::WARN_DONE_ARMED)
+            RCLCPP_WARN_THROTTLE(get_logger(), *get_clock(), 1000, "%s", out.log_text.c_str());
         else if(out.event == px4_try::Event::LANDED_AND_DISARMED)
             RCLCPP_INFO(get_logger(), "==>%s", out.log_text.c_str());
         else if(out.event == px4_try::Event::LOG_TRANSITION)
@@ -374,9 +393,10 @@ void MiniCircleNode::drain_pose_queue(double now_sec, std::vector<px4_try::Visua
         const auto & msg = pose_queue_.front();
         const double st = rclcpp::Time(msg.header.stamp).seconds();
 
-        // 过期、已处理过、断流期拍摄的迟到帧或未来时间戳的帧直接丢弃,
+        // 过期、已处理过、断流期拍摄的迟到帧、未来时间戳或非有限时间戳的帧直接丢弃,
         // 避免队列追不上实时数据或污染新鲜度。
-        if(st <= last_consumed_stamp_ + 1e-9 || now_sec - st > kMaxBacklogAge ||
+        if(!std::isfinite(st) || st <= last_consumed_stamp_ + 1e-9 ||
+           now_sec - st > kMaxBacklogAge ||
            st > now_sec + kMaxFutureSkew || st < odom_resume_min_stamp_)
         {
             pose_queue_.pop_front();
@@ -447,6 +467,20 @@ void MiniCircleNode::drain_pose_queue(double now_sec, std::vector<px4_try::Visua
                 s.yaw_ned = wrapPi(M_PI_2 - yaw_enu);
                 s.yaw_valid = true;
             }
+        }
+
+        const bool sample_finite =
+            std::isfinite(s.body_dx) && std::isfinite(s.body_dy_frd) &&
+            std::isfinite(s.world_x) && std::isfinite(s.world_y) &&
+            std::isfinite(s.dist_3d) &&
+            (!s.yaw_valid || std::isfinite(s.yaw_ned));
+        if(!sample_finite)
+        {
+            RCLCPP_WARN_THROTTLE(get_logger(), *get_clock(), 1000,
+                                 "视觉观测包含非有限值,丢弃该帧");
+            last_consumed_stamp_ = st;
+            pose_queue_.pop_front();
+            continue;
         }
 
         samples.push_back(s);

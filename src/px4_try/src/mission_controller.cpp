@@ -11,6 +11,7 @@ namespace px4_try {
 namespace {
 double wrapPi(double a)
 {
+    if(!std::isfinite(a)) return 0.0;
     while(a > M_PI)  a -= 2.0 * M_PI;
     while(a < -M_PI) a += 2.0 * M_PI;
     return a;
@@ -242,20 +243,25 @@ double MissionController::update_clock_and_pause_(const ControllerInput& in, Con
         last_sp_y_ = in.odom_y;
     }
 
-    // ===== Step 1: 断流暂停与恢复补偿（精确平移各计时器，只补偿一次） =====
+    // ===== Step 1: 断流暂停与恢复补偿（只平移暂停开始前已有的计时器） =====
     const bool paused = in.odom_stale_sec > 0.0;
     if(was_paused_ && !paused)
     {
         const double dt_pause = std::max(0.0, now - pause_start_sec_);
-        state_enter_sec_ += dt_pause;
-        align_start_sec_ += dt_pause;
-        if(align_budget_start_sec_ > 0.0) align_budget_start_sec_ += dt_pause;
-        last_detected_sec_ += dt_pause;
-        recovery_start_sec_ += dt_pause;
-        recovery_phase_enter_sec_ += dt_pause;
-        if(land_close_sec_ > 0.0) land_close_sec_ += dt_pause;
-        if(servo_started_) servo_start_sec_ += dt_pause;
-        if(last_board_yaw_time_ > 0.0) last_board_yaw_time_ += dt_pause;
+        // 暂停开始前已存在的计时起点才补平移；暂停期间新建的计时（如 G1 进 LAND）
+        // 不再平移，否则会被推到恢复时刻之后，导致 elapsed 为负并推迟超时。
+        if(state_enter_sec_ < pause_start_sec_) state_enter_sec_ += dt_pause;
+        auto shift_pre_pause = [&](double &t) {
+            if(t > 0.0 && t < pause_start_sec_) t += dt_pause;
+        };
+        shift_pre_pause(align_start_sec_);
+        if(align_budget_start_sec_ > 0.0) shift_pre_pause(align_budget_start_sec_);
+        shift_pre_pause(last_detected_sec_);
+        shift_pre_pause(recovery_start_sec_);
+        shift_pre_pause(recovery_phase_enter_sec_);
+        if(land_close_sec_ > 0.0) shift_pre_pause(land_close_sec_);
+        if(servo_started_) shift_pre_pause(servo_start_sec_);
+        if(last_board_yaw_time_ > 0.0) shift_pre_pause(last_board_yaw_time_);
         // 断流期间视觉冻结，连续对准/连续确认必须重新累计，不能把暂停时间算进去。
         aligning_ = false;
         recovery_confirm_ = 0;
@@ -310,7 +316,13 @@ ControllerOutput MissionController::tick(const ControllerInput& in)
     new_obs.reserve(in.observations.size());
     for(const auto & obs : in.observations)
     {
-        if(std::isfinite(obs.stamp_sec) && obs.stamp_sec > last_obs_stamp_ + 1e-9)
+        const bool obs_finite =
+            std::isfinite(obs.stamp_sec) &&
+            std::isfinite(obs.world_x) && std::isfinite(obs.world_y) &&
+            std::isfinite(obs.body_dx) && std::isfinite(obs.body_dy_frd) &&
+            std::isfinite(obs.dist_3d) &&
+            (!obs.yaw_valid || std::isfinite(obs.yaw_ned));
+        if(obs_finite && obs.stamp_sec > last_obs_stamp_ + 1e-9)
             new_obs.push_back(obs);
     }
     std::sort(new_obs.begin(), new_obs.end(),
@@ -574,9 +586,16 @@ ControllerOutput MissionController::tick(const ControllerInput& in)
                 }
                 else if(now - state_enter_sec_ > 5.0)
                 {
-                    out.log_text = "切offboard超时,检查心跳流";
-                    out.log_error = true;
-                    transition_to(State::DONE, now, out);
+                    if(in.armed)
+                    {
+                        go_land("切 OFFBOARD 超时但已解锁,转 LAND 降落", true);
+                    }
+                    else
+                    {
+                        out.log_text = "切offboard超时,检查心跳流";
+                        out.log_error = true;
+                        transition_to(State::DONE, now, out);
+                    }
                 }
                 break;
             case State::ARM_REQ:
@@ -809,10 +828,17 @@ ControllerOutput MissionController::tick(const ControllerInput& in)
                 }
                 break;
             case State::DONE:
-                if(now - state_enter_sec_ > 2.0)
+                if(now - state_enter_sec_ > 2.0 && !in.armed)
                 {
                     out.shutdown_node = true;
                     out.event = Event::TASK_SHUTDOWN;
+                }
+                else if(in.armed && now - state_enter_sec_ > 2.0 &&
+                        (last_done_log_sec_ < 0.0 || now - last_done_log_sec_ >= 1.0))
+                {
+                    last_done_log_sec_ = now;
+                    out.log_text = "任务结束但仍在解锁状态,等待上锁";
+                    out.event = Event::WARN_DONE_ARMED;
                 }
                 else if(out.log_text.empty() &&
                         (last_done_log_sec_ < 0.0 || now - last_done_log_sec_ >= 1.0))
