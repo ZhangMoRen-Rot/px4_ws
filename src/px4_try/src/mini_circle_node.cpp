@@ -217,8 +217,7 @@ void MiniCircleNode::tick()
                                      : std::max(0.0, (now() - last_odom_time_).seconds());
     in.offboard = (status_.nav_state == VehicleStatus::NAVIGATION_STATE_OFFBOARD);
     in.armed = (status_.arming_state == VehicleStatus::ARMING_STATE_ARMED);
-    // in.landed / in.ground_contact 有意不赋值（保持默认 false）：PX4 官方 DDS 默认不发布
-    // vehicle_land_detected。正常落地由 PX4 内部 land detector 在 COM_DISARM_LAND 后自动上锁，
+    // 正常落地由 PX4 内部 land detector 在 COM_DISARM_LAND 后自动上锁，
     // 本节点靠上方 in.armed 变为 false 感知已上锁并进入 DONE。
     in.auto_land_mode = (status_.nav_state == VehicleStatus::NAVIGATION_STATE_AUTO_LAND);
     in.odom_x = odom_.position[0];
@@ -297,10 +296,7 @@ void MiniCircleNode::tick()
     {
         last_disarm_sec_ = now_sec;
         send_arm(false);
-        if(out.disarm_visual_fallback)
-            RCLCPP_WARN(get_logger(), "近距视觉确认后 3.5s 未收到 landed,主动上锁兜底");
-        else
-            RCLCPP_INFO(get_logger(), "着陆检测 landed,发送上锁指令");
+        RCLCPP_WARN(get_logger(), "近距视觉确认后超时未自动上锁,主动发送上锁兜底");
     }
 
     // 5) 轨迹点：控制器返回 valid=false（LAND/DONE/AUTO_LAND/断流暂停）时不发，

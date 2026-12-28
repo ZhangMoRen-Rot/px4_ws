@@ -48,8 +48,6 @@ ControllerInput base_input()
     in.odom_stale_sec = 0.0;
     in.offboard = false;
     in.armed = false;
-    in.landed = false;
-    in.ground_contact = false;
     in.auto_land_mode = false;
     in.odom_x = 0.0;
     in.odom_y = 0.0;
@@ -597,6 +595,69 @@ TEST(MissionController, FinalDescentCloseLossLandsAndFarLossClimbs)
     ASSERT_TRUE(out2.filter_reset);
 }
 
+TEST(MissionController, FinalDescentAltitudeGateWorksWithoutMarker)
+{
+    ControllerConfig cfg = test_config();
+    cfg.marker_stale_timeout = 0.2;
+    cfg.final_lost_timeout = 0.6;   // 拉宽丢失宽限，隔离 Step 3 干扰，专测 Step 5 高度判据
+    MissionController c(cfg);
+    ControllerInput in = base_input();
+    drive_to_final(c, in);
+
+    // 视觉已过期（0.25s > 0.2s），但丢失时长 0.25s < 0.6s，高度 0.30m 尚未到交接线。
+    const double last_stamp = in.now_sec;
+    in.now_sec = last_stamp + 0.25;
+    in.alt = 0.30;
+    push_no_sample(in);
+    c.tick(in);
+    ASSERT_EQ(c.state(), State::FINAL_DESCENT);
+    ASSERT_EQ(c.recovery(), Recovery::INACTIVE);
+
+    // 视觉仍丢失且尚未到丢失宽限，仅高度降到 <=0.25m 就应立即转 LAND。
+    in.now_sec = last_stamp + 0.30;
+    in.alt = cfg.touchdown_alt + 0.03;
+    push_no_sample(in);
+    const auto out = c.tick(in);
+    ASSERT_EQ(out.to_state, State::LAND);
+    ASSERT_EQ(c.state(), State::LAND);
+}
+
+TEST(MissionController, FinalDescentFarLossAtTouchdownHeightLandsInsteadOfClimbing)
+{
+    ControllerConfig cfg = test_config();
+    cfg.marker_stale_timeout = 0.2;
+    cfg.final_lost_timeout = 0.6;   // 保证最后一次判定落在 Step 3 丢失超时分支内
+    MissionController c(cfg);
+    ControllerInput in = base_input();
+    drive_to_final(c, in);
+
+    // 推一帧远距样本（dist_3d > close_land_dist），让 last_dist_3d_ 不满足原近距直落条件。
+    in.now_sec += 0.05;
+    in.alt = 0.30;
+    push_sample(in, 0.45);
+    c.tick(in);
+    ASSERT_EQ(c.state(), State::FINAL_DESCENT);
+
+    // 视觉过期且 lost=0.25s 未超 0.6s，高度 0.30m 不触发 Step 5，状态保持不变。
+    const double last_stamp = in.now_sec;
+    in.observations.clear();
+    in.now_sec = last_stamp + 0.25;
+    push_no_sample(in);
+    c.tick(in);
+    ASSERT_EQ(c.state(), State::FINAL_DESCENT);
+    ASSERT_EQ(c.recovery(), Recovery::INACTIVE);
+
+    // lost=0.85s 超过 0.6s（进入 Step 3 丢失分支），同时高度已降到 <=0.25m：必须转 LAND 而非爬升。
+    in.now_sec = last_stamp + 0.85;
+    in.alt = cfg.touchdown_alt + 0.03;
+    push_no_sample(in);
+    const auto out = c.tick(in);
+    ASSERT_EQ(c.state(), State::LAND);
+    ASSERT_EQ(c.recovery(), Recovery::INACTIVE);
+    ASSERT_FALSE(out.setpoint.valid);
+    ASSERT_EQ(out.log_text, "末段丢失视觉但已贴近板面高度,转 PX4 LAND");
+}
+
 TEST(MissionController, LandDisarmIntentRespectsAutoLandAndVisualFallback)
 {
     MissionController c(test_config());
@@ -611,11 +672,6 @@ TEST(MissionController, LandDisarmIntentRespectsAutoLandAndVisualFallback)
     ASSERT_FALSE(out.request_land);   // PX4 already in AUTO_LAND
     ASSERT_FALSE(out.request_disarm);
     ASSERT_FALSE(out.setpoint.valid);
-
-    in.landed = true;
-    out = c.tick(in);
-    ASSERT_TRUE(out.request_disarm);
-    ASSERT_FALSE(out.disarm_visual_fallback);   // 已明确 landed 时走正常路径，不算视觉兜底
 
     // Visual fallback: armed still true, 3.5s after entering LAND and 2s after last close frame.
     MissionController c2(test_config());
@@ -708,12 +764,11 @@ TEST(MissionController, LandContinuousCloseVisionDoesNotPostponeVisualFallback)
     ControllerInput in = base_input();
     drive_to_land(c, in, true);   // LAND 前记录过近距视觉
 
-    // 进入 LAND 后持续喂近距帧、但始终 armed 且 landed=false。
+    // 进入 LAND 后持续喂近距帧、但始终 armed。
     bool disarmed = false;
     for (int i = 0; i < 45 && !disarmed; ++i)
     {
         in.now_sec += 0.1;
-        in.landed = false;
         in.armed = true;
         push_sample(in, 0.3);
         const auto out = c.tick(in);
@@ -914,7 +969,6 @@ TEST(MissionController, LandVisualFallbackRequiresLowAltitude)
     for (int i = 0; i < 45; ++i)
     {
         in.now_sec += 0.1;
-        in.landed = false;
         in.armed = true;
         in.alt = 1.0;
         push_no_sample(in);

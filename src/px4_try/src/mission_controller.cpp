@@ -425,7 +425,14 @@ ControllerOutput MissionController::tick(const ControllerInput& in)
         {
             if(lost > cfg_.final_lost_timeout)
             {
-                if(last_dist_3d_ > 0.0 && last_dist_3d_ < cfg_.close_land_dist)
+                if(in.alt <= cfg_.touchdown_alt + 0.05)
+                {
+                    capture_handoff(in);
+                    out.log_text = "末段丢失视觉但已贴近板面高度,转 PX4 LAND";
+                    out.log_error = false;
+                    transition_to(State::LAND, now, out);
+                }
+                else if(last_dist_3d_ > 0.0 && last_dist_3d_ < cfg_.close_land_dist)
                 {
                     capture_handoff(in);
                     out.log_text = "末段丢失视觉且已接近板面,转 PX4 LAND";
@@ -763,30 +770,20 @@ ControllerOutput MissionController::tick(const ControllerInput& in)
                 }
                 break;
             case State::FINAL_DESCENT:
-                if(marker_detected_)
+                if(in.alt <= cfg_.touchdown_alt + 0.05)
+                {
+                    go_land("到达末段高度,转 PX4 LAND", false);
+                    servo_on = false;
+                }
+                else if(now - state_enter_sec_ > cfg_.final_descent_timeout)
+                {
+                    go_land("末段下降超时,就地转 PX4 LAND", true);
+                    servo_on = false;
+                }
+                else if(marker_detected_)
                 {
                     servo_on = true;
-                    // 注意：in.ground_contact / in.landed 实跑恒 false（节点未填），此分支实际不会触发；
-                    // 实跑中本阶段真正生效的是下方高度判据（且被包在 marker_detected_ 内，见问题 1.1）。
-                    if(in.ground_contact || in.landed)
-                    {
-                        go_land("末段检测到触地,转 PX4 LAND", false);
-                        servo_on = false;
-                    }
-                    else if(in.alt <= cfg_.touchdown_alt + 0.05)
-                    {
-                        go_land("到达末段高度,转 PX4 LAND", false);
-                        servo_on = false;
-                    }
-                    else if(now - state_enter_sec_ > cfg_.final_descent_timeout)
-                    {
-                        go_land("末段下降超时,就地转 PX4 LAND", true);
-                        servo_on = false;
-                    }
-                    else
-                    {
-                        descend = true;
-                    }
+                    descend = true;
                 }
                 else
                 {
@@ -857,13 +854,7 @@ ControllerOutput MissionController::tick(const ControllerInput& in)
     {
         const bool close_fallback = SafetyPolicy::allow_land_close_fallback(
             now, state_enter_sec_, land_close_sec_, in.alt, cfg_);
-        // 注意：in.landed 实跑恒 false（节点未填），此分支仅在单元测试中触发；
-        // 实跑 LAND 收尾依靠 PX4 内部自动上锁使 in.armed 变 false 后转 DONE（或下方视觉兜底上锁）。
-        if(in.landed)
-        {
-            out.request_disarm = true;
-        }
-        else if(close_fallback)
+        if(close_fallback)
         {
             out.request_disarm = true;
             out.disarm_visual_fallback = true;

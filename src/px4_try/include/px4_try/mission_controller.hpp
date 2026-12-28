@@ -48,11 +48,6 @@ struct ControllerInput {
     double odom_stale_sec = 0.0;   // 里程计连续断流秒数；0=正常
     bool offboard = false;
     bool armed = false;
-    // 注意：当前节点层不填充 landed / ground_contact，实跑中二者恒为默认 false。
-    // 原因：PX4 官方 DDS 白名单(dds_topics.yaml)默认不含 vehicle_land_detected，
-    // 节点已移除该话题订阅。保留这两个字段仅供纯逻辑单元测试注入（或将来自行桥接后使用）。
-    bool landed = false;           // 实跑恒 false（未桥接 vehicle_land_detected），仅单测可注入 true
-    bool ground_contact = false;   // 实跑恒 false（同上），仅单测可注入 true
     bool auto_land_mode = false;   // PX4 已处于 AUTO_LAND
     double odom_x = 0.0;
     double odom_y = 0.0;
