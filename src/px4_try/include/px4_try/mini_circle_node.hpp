@@ -71,6 +71,8 @@ private:
     std::deque<geometry_msgs::msg::PoseStamped> pose_queue_;  // 回调只入队，tick 内非阻塞消费
     double last_enqueued_stamp_ = -1.0;        // 最近入队帧的图像时间戳，防重复/回跳
     double last_consumed_stamp_ = -1.0;        // 最近成功打包帧的图像时间戳
+    bool odom_was_stale_ = false;              // 上一拍是否断流，用于恢复边沿清队列
+    double odom_resume_min_stamp_ = 0.0;       // 恢复后允许消费的最小图像时间戳，防止断流期拍摄但迟到入队的帧跨 TF 空洞插值
     rclcpp::Time last_odom_time_{0, 0, RCL_ROS_TIME};  // 上一帧里程计时间，判断流
 
     // 四类指令各自独立的节流时间戳（旧实现共用 last_cmd_sec_ 会互相压制）

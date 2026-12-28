@@ -228,7 +228,16 @@ void MiniCircleNode::tick()
     in.alt = ground_z_ - odom_.position[2];
 
     // 断流时不消费视觉队列（保持旧语义：断流期间冻结，恢复后丢弃过期帧）。
-    if(in.odom_stale_sec == 0.0)
+    // 恢复边沿先清空断流前残留的队列，避免用跨 TF 空洞的旧帧污染刚恢复的 KF。
+    const bool odom_stale = (in.odom_stale_sec > 0.0);
+    if(odom_was_stale_ && !odom_stale)
+    {
+        pose_queue_.clear();
+        last_consumed_stamp_ = -1.0;
+        odom_resume_min_stamp_ = now_sec;
+    }
+    odom_was_stale_ = odom_stale;
+    if(!odom_stale)
         drain_pose_queue(now_sec, in.observations);
 
     // 唯一决策点：控制器内部完成状态机、恢复、偏航、高度积分、LAND 意图。
@@ -328,6 +337,10 @@ void MiniCircleNode::handle_marker_pose(const geometry_msgs::msg::PoseStamped & 
     if(msg.header.frame_id.empty())
         return;
 
+    // 里程计断流期间不入队：此时 TF 已停止更新，恢复后这些帧会跨 TF 空洞插值出错。
+    if(!odom_fresh())
+        return;
+
     const double st = rclcpp::Time(msg.header.stamp).seconds();
     if(!std::isfinite(st) || st <= 0.0)
         return;
@@ -355,13 +368,16 @@ void MiniCircleNode::handle_marker_pose(const geometry_msgs::msg::PoseStamped & 
 void MiniCircleNode::drain_pose_queue(double now_sec, std::vector<px4_try::VisualSample> & samples)
 {
     constexpr double kMaxBacklogAge = 0.25;
+    constexpr double kMaxFutureSkew = 0.05;
     while(!pose_queue_.empty())
     {
         const auto & msg = pose_queue_.front();
         const double st = rclcpp::Time(msg.header.stamp).seconds();
 
-        // 过期或已处理过的帧直接丢弃,避免队列追不上实时数据。
-        if(st <= last_consumed_stamp_ + 1e-9 || now_sec - st > kMaxBacklogAge)
+        // 过期、已处理过、断流期拍摄的迟到帧或未来时间戳的帧直接丢弃,
+        // 避免队列追不上实时数据或污染新鲜度。
+        if(st <= last_consumed_stamp_ + 1e-9 || now_sec - st > kMaxBacklogAge ||
+           st > now_sec + kMaxFutureSkew || st < odom_resume_min_stamp_)
         {
             pose_queue_.pop_front();
             continue;
