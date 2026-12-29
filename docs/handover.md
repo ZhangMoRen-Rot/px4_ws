@@ -4,7 +4,7 @@
 
 ## 1. 项目现在做到了什么
 
-当前仓库（`ZhangMoRen-Rot/px4_ws`，私有）实现了一个完整的仿真闭环：
+当前仓库（`ZhangMoRen-Rot/px4_ws`，公开）实现了一个完整的仿真闭环：
 
 1. 官方 TurtleBot3 Waffle 顶着 0.5×0.5 m 固定 ArUco 混合多尺度停机坪，按 `R=0.5 m, v=0.15 m/s, ω=0.30 rad/s` 绕圈。
 2. 无人机（PX4 v1.14.4 SITL，Iris + 下视相机）从 4.0 m 起飞，用下视相机检测板，6 状态 CA-KF 估计目标运动，输出位置/速度/加速度前馈到 PX4 Offboard。
@@ -137,7 +137,7 @@ docs/                                   本套交接文档
 | `bf1a059` | 添加项目 README |
 | 本次文档提交 | 扩充 docs/、reference/px4/、tools/analysis/，补充交接资料 |
 
-更早的提交可用 `git log --oneline` 查看。仓库 remote：`git@github.com:ZhangMoRen-Rot/px4_ws.git`（私有）。
+更早的提交可用 `git log --oneline` 查看。仓库 remote：`https://github.com/ZhangMoRen-Rot/px4_ws`（公开，默认分支 `main` 为最新版）。
 
 ## 7. 常用操作速查
 
