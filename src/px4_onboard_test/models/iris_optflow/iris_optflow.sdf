@@ -1,0 +1,37 @@
+<?xml version="1.0" ?>
+<sdf version='1.5'>
+  <model name='iris_optflow'>
+
+    <include>
+      <uri>model://iris</uri>
+    </include>
+
+    <!-- 下视光流相机: 64x64, 光轴朝下, 对应 PX4 的 px4flow 模型 -->
+    <include>
+      <uri>model://px4flow</uri>
+      <pose>0.05 0 -0.05 0 0 0</pose>
+    </include>
+    <joint name="px4flow_joint" type="revolute">
+      <parent>iris::base_link</parent>
+      <child>px4flow::link</child>
+      <axis>
+        <xyz>0 0 1</xyz>
+        <limit>
+          <upper>0</upper>
+          <lower>0</lower>
+        </limit>
+      </axis>
+    </joint>
+
+    <!-- 下视测距 (模拟 MTF-01 的 ToF 激光), 光流需要它来算高度/尺度 -->
+    <include>
+      <uri>model://lidar</uri>
+      <pose>0 0 -0.05 0 0 0</pose>
+    </include>
+    <joint name="lidar_joint" type="fixed">
+      <parent>iris::base_link</parent>
+      <child>lidar::link</child>
+    </joint>
+
+  </model>
+</sdf>

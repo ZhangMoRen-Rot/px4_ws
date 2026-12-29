@@ -1,0 +1,49 @@
+#!/bin/sh
+#
+# @name 3DR Iris Quadrotor SITL (Optical Flow + Rangefinder, no GPS, no camera)
+#
+# @type Quadrotor Wide
+#
+
+. ${R}etc/init.d/rc.mc_defaults
+
+param set-default CA_AIRFRAME 0
+
+param set-default CA_ROTOR_COUNT 4
+param set-default CA_ROTOR0_PX 0.1515
+param set-default CA_ROTOR0_PY 0.245
+param set-default CA_ROTOR0_KM 0.05
+param set-default CA_ROTOR1_PX -0.1515
+param set-default CA_ROTOR1_PY -0.1875
+param set-default CA_ROTOR1_KM 0.05
+param set-default CA_ROTOR2_PX 0.1515
+param set-default CA_ROTOR2_PY -0.245
+param set-default CA_ROTOR2_KM -0.05
+param set-default CA_ROTOR3_PX -0.1515
+param set-default CA_ROTOR3_PY 0.1875
+param set-default CA_ROTOR3_KM -0.05
+
+param set-default PWM_MAIN_FUNC1 101
+param set-default PWM_MAIN_FUNC2 102
+param set-default PWM_MAIN_FUNC3 103
+param set-default PWM_MAIN_FUNC4 104
+
+# EKF2: 只用光流(速度) + 测距(高度/降噪), 不用 GPS/气压高度作主高度
+param set-default EKF2_GPS_CTRL 0
+param set-default EKF2_EVP_NOISE 0.05
+param set-default EKF2_EVA_NOISE 0.05
+param set-default EKF2_OF_CTRL 1
+param set-default EKF2_RNG_CTRL 1
+param set-default EKF2_HGT_REF 2
+
+# 多旋翼高度: MPC_ALT_MODE 2 = Terrain hold (静止按测距 AGL)
+param set-default MPC_ALT_MODE 2
+
+# 光流传感器参数 (真机 MTF-01 默认 SENS_FLOW_ROT 0; 仿真 px4flow 朝下, 6 为 PX4 自带机型值)
+param set-default SENS_FLOW_ROT 6
+param set-default SENS_FLOW_MINHGT 0.7
+param set-default SENS_FLOW_MAXHGT 3.0
+param set-default SENS_FLOW_MAXR 2.5
+# 地面时 sensor_optical_flow 的 integration_timespan/quality 为 0, 默认限频会一直拦住
+# vehicle_optical_flow 发布; 设 0 关闭限频, 让 EKF 地面阶段也能拿到光流样本
+param set-default SENS_FLOW_RATE 0
